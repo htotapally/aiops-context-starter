@@ -1,0 +1,71 @@
+{
+  "groups": [
+    {
+      "name": "aiops",
+      "type": "com.aiops.context.config.AiopsContextProperties",
+      "sourceType": "com.aiops.context.config.AiopsContextProperties"
+    },
+    {
+      "name": "aiops.langfuse",
+      "type": "com.aiops.context.config.AiopsContextProperties$Langfuse",
+      "sourceType": "com.aiops.context.config.AiopsContextProperties",
+      "sourceMethod": "getLangfuse()"
+    },
+    {
+      "name": "aiops.mem0",
+      "type": "com.aiops.context.config.AiopsContextProperties$Mem0",
+      "sourceType": "com.aiops.context.config.AiopsContextProperties",
+      "sourceMethod": "getMem0()"
+    }
+  ],
+  "properties": [
+    {
+      "name": "aiops.langfuse.drop-security-spans",
+      "type": "java.lang.Boolean",
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Langfuse",
+      "defaultValue": true
+    },
+    {
+      "name": "aiops.langfuse.enabled",
+      "type": "java.lang.Boolean",
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Langfuse",
+      "defaultValue": true
+    },
+    {
+      "name": "aiops.langfuse.ignored-get-prefixes",
+      "type": "java.util.List<java.lang.String>",
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Langfuse"
+    },
+    {
+      "name": "aiops.mem0.base-url",
+      "type": "java.lang.String",
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0",
+      "defaultValue": "http:\/\/mem0:8000"
+    },
+    {
+      "name": "aiops.mem0.enabled",
+      "type": "java.lang.Boolean",
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0",
+      "defaultValue": true
+    },
+    {
+      "name": "aiops.mem0.min-score",
+      "type": "java.lang.Double",
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0",
+      "defaultValue": 0.35
+    },
+    {
+      "name": "aiops.mem0.search-limit",
+      "type": "java.lang.Integer",
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0",
+      "defaultValue": 5
+    },
+    {
+      "name": "aiops.mem0.user-only-writes",
+      "type": "java.lang.Boolean",
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0",
+      "defaultValue": true
+    }
+  ],
+  "hints": []
+}
