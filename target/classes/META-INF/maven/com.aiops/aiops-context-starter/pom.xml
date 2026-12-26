@@ -10,7 +10,7 @@
     <packaging>jar</packaging>
 
     <name>aiops-context-starter</name>
-    <description>Reusable Spring Boot starter for pluggable LongTermMemoryStore (Mem0) and Langfuse OTel observability</description>
+    <description>Reusable Spring Boot starter for pluggable LongTermMemoryStore (Mem0), Redis Blackboard, and Langfuse OTel observability</description>
 
     <properties>
         <java.version>21</java.version>
@@ -65,6 +65,26 @@
             <artifactId>spring-ai-client-chat</artifactId>
             <optional>true</optional>
         </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-api</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>org.aspectj</groupId>
+            <artifactId>aspectjweaver</artifactId>
+            <optional>true</optional>
+        </dependency>
     </dependencies>
 
     <build>
@@ -80,4 +100,3 @@
         </plugins>
     </build>
 </project>
-
