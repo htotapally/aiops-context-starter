@@ -9,31 +9,33 @@
       "name": "aiops.blackboard",
       "type": "com.aiops.context.config.AiopsContextProperties$Blackboard",
       "sourceType": "com.aiops.context.config.AiopsContextProperties",
-      "sourceMethod": "public com.aiops.context.config.AiopsContextProperties.Blackboard getBlackboard() "
+      "sourceMethod": "getBlackboard()"
     },
     {
       "name": "aiops.langfuse",
       "type": "com.aiops.context.config.AiopsContextProperties$Langfuse",
       "sourceType": "com.aiops.context.config.AiopsContextProperties",
-      "sourceMethod": "public com.aiops.context.config.AiopsContextProperties.Langfuse getLangfuse() "
+      "sourceMethod": "getLangfuse()"
     },
     {
       "name": "aiops.mem0",
       "type": "com.aiops.context.config.AiopsContextProperties$Mem0",
       "sourceType": "com.aiops.context.config.AiopsContextProperties",
-      "sourceMethod": "public com.aiops.context.config.AiopsContextProperties.Mem0 getMem0() "
+      "sourceMethod": "getMem0()"
     }
   ],
   "properties": [
     {
       "name": "aiops.blackboard.consumer-group",
       "type": "java.lang.String",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard",
+      "defaultValue": "aiops-blackboard-workers"
     },
     {
       "name": "aiops.blackboard.enabled",
       "type": "java.lang.Boolean",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard",
+      "defaultValue": true
     },
     {
       "name": "aiops.blackboard.ephemeral-slot-keys",
@@ -43,42 +45,50 @@
     {
       "name": "aiops.blackboard.global-stream-key",
       "type": "java.lang.String",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard",
+      "defaultValue": "bb:stream:events"
     },
     {
       "name": "aiops.blackboard.session-stream-prefix",
       "type": "java.lang.String",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard",
+      "defaultValue": "bb:stream:"
     },
     {
       "name": "aiops.blackboard.session-stream-ttl",
       "type": "java.time.Duration",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard",
+      "defaultValue": "1h"
     },
     {
       "name": "aiops.blackboard.state-key-prefix",
       "type": "java.lang.String",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard",
+      "defaultValue": "bb:state:"
     },
     {
       "name": "aiops.blackboard.state-ttl",
       "type": "java.time.Duration",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard",
+      "defaultValue": "30m"
     },
     {
       "name": "aiops.blackboard.worker-enabled",
       "type": "java.lang.Boolean",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Blackboard",
+      "defaultValue": true
     },
     {
       "name": "aiops.langfuse.drop-security-spans",
       "type": "java.lang.Boolean",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Langfuse"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Langfuse",
+      "defaultValue": true
     },
     {
       "name": "aiops.langfuse.enabled",
       "type": "java.lang.Boolean",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Langfuse"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Langfuse",
+      "defaultValue": true
     },
     {
       "name": "aiops.langfuse.ignored-get-prefixes",
@@ -88,27 +98,32 @@
     {
       "name": "aiops.mem0.base-url",
       "type": "java.lang.String",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0",
+      "defaultValue": "http:\/\/mem0:8000"
     },
     {
       "name": "aiops.mem0.enabled",
       "type": "java.lang.Boolean",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0",
+      "defaultValue": true
     },
     {
       "name": "aiops.mem0.min-score",
       "type": "java.lang.Double",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0",
+      "defaultValue": 0.35
     },
     {
       "name": "aiops.mem0.search-limit",
       "type": "java.lang.Integer",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0",
+      "defaultValue": 5
     },
     {
       "name": "aiops.mem0.user-only-writes",
       "type": "java.lang.Boolean",
-      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0"
+      "sourceType": "com.aiops.context.config.AiopsContextProperties$Mem0",
+      "defaultValue": true
     }
   ],
   "hints": []

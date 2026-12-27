@@ -17,6 +17,7 @@ import io.micrometer.observation.aop.ObservedAspect;
 import io.opentelemetry.api.trace.Span;
 import org.springframework.ai.chat.observation.ChatModelObservationContext;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -26,7 +27,10 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.util.List;
 
-@AutoConfiguration
+@AutoConfiguration(afterName = {
+        "org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration",
+        "org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration"
+})
 @EnableConfigurationProperties(AiopsContextProperties.class)
 public class AiopsContextAutoConfiguration {
 
@@ -75,7 +79,7 @@ public class AiopsContextAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    @ConditionalOnClass({StringRedisTemplate.class, ObjectMapper.class})
+    @ConditionalOnBean({StringRedisTemplate.class, ObjectMapper.class})
     @ConditionalOnProperty(prefix = "aiops.blackboard", name = "enabled", havingValue = "true", matchIfMissing = true)
     public BlackboardStateStore blackboardStateStore(
             StringRedisTemplate redisTemplate,
@@ -87,7 +91,7 @@ public class AiopsContextAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean(BlackboardRepository.class)
-    @ConditionalOnClass(StringRedisTemplate.class)
+    @ConditionalOnBean(BlackboardStateStore.class)
     @ConditionalOnProperty(prefix = "aiops.blackboard", name = "enabled", havingValue = "true", matchIfMissing = true)
     public BlackboardRepository blackboardRepository(BlackboardStateStore stateStore) {
         return new RedisBlackboardRepository(stateStore);
@@ -95,7 +99,7 @@ public class AiopsContextAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    @ConditionalOnClass({StringRedisTemplate.class, ObjectMapper.class})
+    @ConditionalOnBean({StringRedisTemplate.class, ObjectMapper.class})
     @ConditionalOnProperty(prefix = "aiops.blackboard", name = "enabled", havingValue = "true", matchIfMissing = true)
     public RedisStreamBlackboardBus redisStreamBlackboardBus(
             StringRedisTemplate redisTemplate,
@@ -107,7 +111,7 @@ public class AiopsContextAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    @ConditionalOnClass(StringRedisTemplate.class)
+    @ConditionalOnBean(RedisStreamBlackboardBus.class)
     @ConditionalOnProperty(prefix = "aiops.blackboard", name = "enabled", havingValue = "true", matchIfMissing = true)
     public BlackboardWorkerLoop blackboardWorkerLoop(
             RedisStreamBlackboardBus streamBus,

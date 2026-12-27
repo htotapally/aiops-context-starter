@@ -9,4 +9,6 @@ public interface LongTermMemoryStore {
     List<String> getAllMemories(String userId);
 
     void addConversationTurn(String userId, String userPrompt, String assistantReply);
+    
+    default void deleteUserMemories(String userId) {}
 }

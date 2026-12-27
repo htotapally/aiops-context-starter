@@ -108,4 +108,18 @@ public class Mem0MemoryService implements LongTermMemoryStore {
                 .retrieve()
                 .toBodilessEntity();
     }
+    
+    @Override
+    public void deleteUserMemories(String userId) {
+        if (userId == null || userId.isBlank()) return;
+        try {
+            restClient.delete()
+                    .uri(uriBuilder -> uriBuilder.path("/memories").queryParam("user_id", userId).build())
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (Exception e) {
+            log.warn("Mem0 cleanup failed for userId={}: {}", userId, e.getMessage());
+        }
+    }
+    
 }
