@@ -21,6 +21,16 @@ public class AiopsContextProperties {
     public Blackboard getBlackboard() { return blackboard; }
     public void setBlackboard(Blackboard blackboard) { this.blackboard = blackboard; }
 
+    private Eval eval = new Eval();
+
+    public Eval getEval() {
+        return eval;
+    }
+
+    public void setEval(Eval eval) {
+        this.eval = eval;
+    }
+    
     public static class Mem0 {
         private boolean enabled = true;
         private String baseUrl = "http://mem0:8000";
@@ -72,6 +82,15 @@ public class AiopsContextProperties {
         private Duration sessionStreamTtl = Duration.ofHours(1);
         private String stateKeyPrefix = "bb:state:";
         private Duration stateTtl = Duration.ofMinutes(30);
+        private int maxCasRetries = 10;
+
+        public int getMaxCasRetries() {
+            return maxCasRetries;
+        }
+
+        public void setMaxCasRetries(int maxCasRetries) {
+            this.maxCasRetries = maxCasRetries;
+        }
 
         public boolean isEnabled() { return enabled; }
         public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -100,7 +119,27 @@ public class AiopsContextProperties {
         private List<String> ephemeralSlotKeys = List.of("time", "sightseeing", "synthesis");
 
         public List<String> getEphemeralSlotKeys() { return ephemeralSlotKeys; }
-        public void setEphemeralSlotKeys(List<String> ephemeralSlotKeys) { this.ephemeralSlotKeys = ephemeralSlotKeys; }
-        
+        public void setEphemeralSlotKeys(List<String> ephemeralSlotKeys) { this.ephemeralSlotKeys = ephemeralSlotKeys; }  
     }
+    
+    public static class Eval {
+        private double semanticThreshold = 0.78;
+        private boolean passOnSemanticMatch = false;
+
+        public double getSemanticThreshold() {
+            return semanticThreshold;
+        }
+
+        public void setSemanticThreshold(double semanticThreshold) {
+            this.semanticThreshold = semanticThreshold;
+        }
+
+        public boolean isPassOnSemanticMatch() {
+            return passOnSemanticMatch;
+        }
+
+        public void setPassOnSemanticMatch(boolean passOnSemanticMatch) {
+            this.passOnSemanticMatch = passOnSemanticMatch;
+        }
+    }    
 }

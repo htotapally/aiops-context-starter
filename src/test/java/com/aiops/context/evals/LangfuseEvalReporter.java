@@ -6,6 +6,7 @@ import org.springframework.web.client.RestClient;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -43,6 +44,44 @@ public class LangfuseEvalReporter {
                 .build();
     }
 
+    /**
+     * Convenience overload that automatically merges {@link EvalAssertion.Result}
+     * diagnostics (missCategory, cosineSimilarity, matchedSentence, failureReason)
+     * into the Langfuse trace metadata, tags, and score payload.
+     */
+    public void recordEval(
+            String evalName,
+            String input,
+            String output,
+            String metricName,
+            EvalAssertion.Result assertionResult,
+            Map<String, Object> provenanceMetadata
+    ) {
+        Map<String, Object> mergedMetadata = new LinkedHashMap<>();
+        if (provenanceMetadata != null) {
+            mergedMetadata.putAll(provenanceMetadata);
+        }
+        if (assertionResult.traceMetadata() != null) {
+            mergedMetadata.putAll(assertionResult.traceMetadata());
+        }
+        mergedMetadata.put("passed", assertionResult.passed());
+        mergedMetadata.put("missCategory", assertionResult.missCategory().name());
+
+        String resolvedComment = (assertionResult.failureReason() != null && !assertionResult.failureReason().isBlank())
+                ? "[" + assertionResult.missCategory().name() + "] " + assertionResult.failureReason()
+                : "[" + assertionResult.missCategory().name() + "] Passed";
+
+        recordEval(
+                evalName,
+                input,
+                output,
+                metricName,
+                assertionResult.score(),
+                resolvedComment,
+                mergedMetadata
+        );
+    }
+
     public void recordEval(
             String evalName,
             String input,
@@ -57,14 +96,31 @@ public class LangfuseEvalReporter {
         String traceId = UUID.randomUUID().toString();
         String now = Instant.now().toString();
 
+        List<String> tags = new ArrayList<>(List.of("aiops-context-starter", "ci-eval", "live-mem0"));
+        if (metadata != null && metadata.get("missCategory") != null) {
+            String missCategory = String.valueOf(metadata.get("missCategory"));
+            if (!missCategory.isBlank() && !"NONE".equals(missCategory)) {
+                tags.add("miss:" + missCategory);
+            }
+        }
+
         Map<String, Object> traceBody = new LinkedHashMap<>();
         traceBody.put("id", traceId);
         traceBody.put("name", evalName);
         traceBody.put("input", input);
         traceBody.put("output", output);
-        traceBody.put("tags", List.of("aiops-context-starter", "ci-eval", "live-mem0"));
+        traceBody.put("tags", tags);
         if (metadata != null && !metadata.isEmpty()) {
             traceBody.put("metadata", metadata);
+        }
+
+        Map<String, Object> scoreBody = new LinkedHashMap<>();
+        scoreBody.put("id", UUID.randomUUID().toString());
+        scoreBody.put("traceId", traceId);
+        scoreBody.put("name", metricName);
+        scoreBody.put("value", score);
+        if (comment != null && !comment.isBlank()) {
+            scoreBody.put("comment", comment);
         }
 
         Map<String, Object> batch = Map.of(
@@ -79,13 +135,7 @@ public class LangfuseEvalReporter {
                                 "id", UUID.randomUUID().toString(),
                                 "timestamp", now,
                                 "type", "score-create",
-                                "body", Map.of(
-                                        "id", UUID.randomUUID().toString(),
-                                        "traceId", traceId,
-                                        "name", metricName,
-                                        "value", score,
-                                        "comment", comment
-                                )
+                                "body", scoreBody
                         )
                 )
         );

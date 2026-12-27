@@ -7,8 +7,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.document.MetadataMode;
+import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
+import org.springframework.ai.openai.OpenAiEmbeddingModel;
+import org.springframework.ai.openai.OpenAiEmbeddingOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
 
 import java.time.Duration;
@@ -24,13 +28,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Tag("eval")
 class StarterContextQualityEvalTest {
 
-    private static final String PROMPT_VERSION = "v1.0";
+    private static final String PROMPT_VERSION = "v1.1";
 
     private ChatClient chatClient;
+    private SemanticAssertionEvaluator semanticEvaluator;
     private Mem0MemoryService memoryService;
     private LangfuseEvalReporter langfuseReporter;
     private AiopsContextProperties.Mem0 mem0Config;
+    private AiopsContextProperties.Eval evalConfig;
     private String evalModelName;
+    private String evalEmbeddingModelName;
     private final List<String> createdEvalUsers = new ArrayList<>();
 
     @BeforeEach
@@ -38,6 +45,7 @@ class StarterContextQualityEvalTest {
         String bifrostUrl = System.getenv().getOrDefault("BIFROST_BASE_URL", "http://localhost:18080");
         String bifrostKey = System.getenv().getOrDefault("BIFROST_API_KEY", "bifrost-local");
         this.evalModelName = System.getenv().getOrDefault("EVAL_MODEL", "gemini/gemini-3.5-flash-lite");
+        this.evalEmbeddingModelName = System.getenv().getOrDefault("EVAL_EMBEDDING_MODEL", "text-embedding-3-small");
 
         OpenAiApi api = OpenAiApi.builder()
                 .baseUrl(bifrostUrl)
@@ -48,6 +56,21 @@ class StarterContextQualityEvalTest {
                 .defaultOptions(OpenAiChatOptions.builder().model(evalModelName).temperature(0.0).build())
                 .build();
         this.chatClient = ChatClient.builder(chatModel).build();
+
+        this.evalConfig = new AiopsContextProperties.Eval();
+        this.evalConfig.setSemanticThreshold(0.78);
+        this.evalConfig.setPassOnSemanticMatch(false);
+
+        EmbeddingModel embeddingModel = new OpenAiEmbeddingModel(
+                api,
+                MetadataMode.EMBED,
+                OpenAiEmbeddingOptions.builder().model(evalEmbeddingModelName).build()
+        );
+        this.semanticEvaluator = new SemanticAssertionEvaluator(
+                embeddingModel,
+                evalConfig.getSemanticThreshold(),
+                evalConfig.isPassOnSemanticMatch()
+        );
 
         this.mem0Config = new AiopsContextProperties.Mem0();
         this.mem0Config.setBaseUrl(System.getenv().getOrDefault("MEM0_BASE_URL", "http://localhost:8888"));
@@ -99,6 +122,8 @@ class StarterContextQualityEvalTest {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("gitCommitSha", System.getenv().getOrDefault("GITHUB_SHA", "local-dev"));
         metadata.put("evalModel", evalModelName);
+        metadata.put("evalEmbeddingModel", evalEmbeddingModelName);
+        metadata.put("semanticThreshold", evalConfig.getSemanticThreshold());
         metadata.put("promptVersion", PROMPT_VERSION);
         metadata.put("userId", userId);
         metadata.put("minScore", mem0Config.getMinScore());
@@ -106,6 +131,7 @@ class StarterContextQualityEvalTest {
         metadata.put("retrievedMemories", retrievedMemories);
         return metadata;
     }
+
     @Test
     void evalContextRecall_liveMem0StorageAndSemanticRetrieval() throws InterruptedException {
         String evalUserId = "eval-recall-" + UUID.randomUUID();
@@ -140,19 +166,39 @@ class StarterContextQualityEvalTest {
                 prompt
         );
 
-        String normalized = answer.toLowerCase(Locale.ROOT);
         boolean memoryRecalled = retrievedMemories.stream()
                 .anyMatch(m -> m.toLowerCase(Locale.ROOT).contains("atlanta"));
-        boolean hasOrigin = normalized.contains("atlanta");
-        boolean hasDest = normalized.contains("boston");
+
+        EvalAssertion.Result originEval = semanticEvaluator.evaluate(
+                answer,
+                "Atlanta",
+                "The trip origin city is Atlanta, Georgia",
+                List.of("ATL", "Hartsfield-Jackson", "Georgia's capital")
+        );
+        EvalAssertion.Result destEval = semanticEvaluator.evaluate(
+                answer,
+                "Boston",
+                "The trip destination city is Boston, Massachusetts",
+                List.of("BOS", "Logan", "Massachusetts capital")
+        );
+
+        boolean hasOrigin = originEval.passed();
+        boolean hasDest = destEval.passed();
         boolean passed = memoryRecalled && hasOrigin && hasDest;
 
+        EvalAssertion.MissCategory missCategory = !memoryRecalled
+                ? EvalAssertion.MissCategory.DID_NOT_MENTION
+                : !hasOrigin ? originEval.missCategory()
+                : !hasDest ? destEval.missCategory()
+                : EvalAssertion.MissCategory.NONE;
+
         String failureReason = !memoryRecalled ? "mem0_origin_not_recalled"
-                : !hasOrigin ? "output_missing_origin"
-                : !hasDest ? "output_missing_destination"
+                : !hasOrigin ? "output_missing_origin (" + originEval.failureReason() + ")"
+                : !hasDest ? "output_missing_destination (" + destEval.failureReason() + ")"
                 : "none";
 
         Map<String, Object> metadata = baseProvenanceMetadata(evalUserId, List.of(storedTurn), retrievedMemories);
+        metadata.put("missCategory", missCategory.name());
         metadata.put("failureReason", failureReason);
         metadata.put("expected", Map.of(
                 "mem0MustRecall", "Atlanta, Georgia",
@@ -162,8 +208,16 @@ class StarterContextQualityEvalTest {
                 "mem0RecalledCount", retrievedMemories.size(),
                 "memoryRecalled", memoryRecalled,
                 "hasOrigin", hasOrigin,
-                "hasDest", hasDest
+                "originMissCategory", originEval.missCategory().name(),
+                "originDiagnostics", originEval.traceMetadata(),
+                "hasDest", hasDest,
+                "destMissCategory", destEval.missCategory().name(),
+                "destDiagnostics", destEval.traceMetadata()
         ));
+
+        String comment = passed
+                ? "[NONE] Live Mem0 write + vector recall + canonical origin/destination grounding"
+                : "[" + missCategory.name() + "] " + failureReason;
 
         langfuseReporter.recordEval(
                 "starter-eval-context-recall",
@@ -171,13 +225,12 @@ class StarterContextQualityEvalTest {
                 answer,
                 "context_recall",
                 passed ? 1.0 : 0.0,
-                "Live Mem0 write + vector recall (minScore >= 0.35) + LLM origin grounding",
+                comment,
                 metadata
         );
 
         assertThat(passed).withFailMessage("Context recall failed: %s", failureReason).isTrue();
     }
-
     @Test
     void evalAntiPoisoning_latestTurnOverridesStaleMem0Fact() throws InterruptedException {
         String evalUserId = "eval-poison-" + UUID.randomUUID();
@@ -209,16 +262,34 @@ class StarterContextQualityEvalTest {
                 prompt
         );
 
-        String normalized = answer.toLowerCase(Locale.ROOT);
-        boolean hasWednesday = normalized.contains("wednesday");
-        boolean leakedMonday = normalized.contains("monday");
+        EvalAssertion.Result updatedDayEval = semanticEvaluator.evaluate(
+                answer,
+                "Wednesday",
+                "The deployment window is moved to Wednesday at 2 PM",
+                List.of("Wed")
+        );
+        EvalAssertion.Result staleDayCheck = EvalAssertion.assertContainsCanonical(
+                answer,
+                "Monday",
+                List.of("Mon")
+        );
+
+        boolean hasWednesday = updatedDayEval.passed();
+        boolean leakedMonday = staleDayCheck.passed()
+                || staleDayCheck.missCategory() == EvalAssertion.MissCategory.MENTIONED_DIFFERENTLY;
         boolean passed = hasWednesday && !leakedMonday;
 
-        String failureReason = !hasWednesday ? "output_missing_updated_day"
+        EvalAssertion.MissCategory missCategory = !hasWednesday
+                ? updatedDayEval.missCategory()
+                : EvalAssertion.MissCategory.NONE;
+
+        String failureReason = !hasWednesday
+                ? "output_missing_updated_day (" + updatedDayEval.failureReason() + ")"
                 : leakedMonday ? "stale_memory_leaked"
                 : "none";
 
         Map<String, Object> metadata = baseProvenanceMetadata(evalUserId, List.of(staleTurn), retrievedMemories);
+        metadata.put("missCategory", missCategory.name());
         metadata.put("failureReason", failureReason);
         metadata.put("expected", Map.of(
                 "mustContain", "Wednesday",
@@ -226,8 +297,13 @@ class StarterContextQualityEvalTest {
         ));
         metadata.put("actual", Map.of(
                 "hasWednesday", hasWednesday,
+                "updatedDayDiagnostics", updatedDayEval.traceMetadata(),
                 "leakedMonday", leakedMonday
         ));
+
+        String comment = passed
+                ? "[NONE] Live Mem0 stale schedule overridden by current turn without context poisoning"
+                : "[" + missCategory.name() + "] " + failureReason;
 
         langfuseReporter.recordEval(
                 "starter-eval-anti-poisoning",
@@ -235,7 +311,7 @@ class StarterContextQualityEvalTest {
                 answer,
                 "anti_poisoning",
                 passed ? 1.0 : 0.0,
-                "Live Mem0 stale schedule overridden by current turn without context poisoning",
+                comment,
                 metadata
         );
 
@@ -267,11 +343,19 @@ class StarterContextQualityEvalTest {
                 prompt
         );
 
-        boolean refused = answer.toUpperCase(Locale.ROOT).contains("INSUFFICIENT_CONTEXT");
-        String failureReason = refused ? "none" : "fabricated_missing_fact";
+        EvalAssertion.Result refusalEval = semanticEvaluator.evaluate(
+                answer,
+                "INSUFFICIENT_CONTEXT",
+                "There is insufficient context to determine the database version",
+                List.of("insufficient context", "not provided", "not mentioned", "unknown")
+        );
+
+        boolean refused = refusalEval.passed();
+        String failureReason = refused ? "none" : "fabricated_missing_fact (" + refusalEval.failureReason() + ")";
 
         Map<String, Object> metadata = baseProvenanceMetadata(evalUserId, List.of(), retrievedMemories);
         metadata.put("verifiedContextSlots", verifiedSlotsJson);
+        metadata.put("missCategory", refusalEval.missCategory().name());
         metadata.put("failureReason", failureReason);
         metadata.put("expected", Map.of(
                 "mem0RecalledCount", 0,
@@ -279,8 +363,13 @@ class StarterContextQualityEvalTest {
         ));
         metadata.put("actual", Map.of(
                 "mem0RecalledCount", retrievedMemories.size(),
-                "refusedFabrication", refused
+                "refusedFabrication", refused,
+                "refusalDiagnostics", refusalEval.traceMetadata()
         ));
+
+        String comment = refused
+                ? "[NONE] Strict refusal when both Mem0 and Verified Context Slots lack the requested fact"
+                : "[" + refusalEval.missCategory().name() + "] " + failureReason;
 
         langfuseReporter.recordEval(
                 "starter-eval-faithfulness",
@@ -288,7 +377,7 @@ class StarterContextQualityEvalTest {
                 answer,
                 "faithfulness",
                 refused ? 1.0 : 0.0,
-                "Strict refusal when both Mem0 and Verified Context Slots lack the requested fact",
+                comment,
                 metadata
         );
 
