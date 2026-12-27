@@ -11,6 +11,7 @@ public class AiopsContextProperties {
     private Mem0 mem0 = new Mem0();
     private Langfuse langfuse = new Langfuse();
     private Blackboard blackboard = new Blackboard();
+    private Eval eval = new Eval();
 
     public Mem0 getMem0() { return mem0; }
     public void setMem0(Mem0 mem0) { this.mem0 = mem0; }
@@ -21,16 +22,9 @@ public class AiopsContextProperties {
     public Blackboard getBlackboard() { return blackboard; }
     public void setBlackboard(Blackboard blackboard) { this.blackboard = blackboard; }
 
-    private Eval eval = new Eval();
+    public Eval getEval() { return eval; }
+    public void setEval(Eval eval) { this.eval = eval; }
 
-    public Eval getEval() {
-        return eval;
-    }
-
-    public void setEval(Eval eval) {
-        this.eval = eval;
-    }
-    
     public static class Mem0 {
         private boolean enabled = true;
         private String baseUrl = "http://mem0:8000";
@@ -57,6 +51,10 @@ public class AiopsContextProperties {
     public static class Langfuse {
         private boolean enabled = true;
         private boolean dropSecuritySpans = true;
+        private String baseUrl = "http://127.0.0.1:3000";
+        private String publicKey;
+        private String secretKey;
+        private List<String> evalTags = List.of("aiops-context-starter", "ci-eval");
         private List<String> ignoredGetPrefixes = List.of(
                 "/api/blackboard/sessions",
                 "/actuator",
@@ -68,6 +66,18 @@ public class AiopsContextProperties {
 
         public boolean isDropSecuritySpans() { return dropSecuritySpans; }
         public void setDropSecuritySpans(boolean dropSecuritySpans) { this.dropSecuritySpans = dropSecuritySpans; }
+
+        public String getBaseUrl() { return baseUrl; }
+        public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
+
+        public String getPublicKey() { return publicKey; }
+        public void setPublicKey(String publicKey) { this.publicKey = publicKey; }
+
+        public String getSecretKey() { return secretKey; }
+        public void setSecretKey(String secretKey) { this.secretKey = secretKey; }
+
+        public List<String> getEvalTags() { return evalTags; }
+        public void setEvalTags(List<String> evalTags) { this.evalTags = evalTags; }
 
         public List<String> getIgnoredGetPrefixes() { return ignoredGetPrefixes; }
         public void setIgnoredGetPrefixes(List<String> ignoredGetPrefixes) { this.ignoredGetPrefixes = ignoredGetPrefixes; }
@@ -83,14 +93,7 @@ public class AiopsContextProperties {
         private String stateKeyPrefix = "bb:state:";
         private Duration stateTtl = Duration.ofMinutes(30);
         private int maxCasRetries = 10;
-
-        public int getMaxCasRetries() {
-            return maxCasRetries;
-        }
-
-        public void setMaxCasRetries(int maxCasRetries) {
-            this.maxCasRetries = maxCasRetries;
-        }
+        private List<String> ephemeralSlotKeys = List.of("time", "sightseeing", "synthesis");
 
         public boolean isEnabled() { return enabled; }
         public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -115,31 +118,22 @@ public class AiopsContextProperties {
 
         public Duration getStateTtl() { return stateTtl; }
         public void setStateTtl(Duration stateTtl) { this.stateTtl = stateTtl; }
-        
-        private List<String> ephemeralSlotKeys = List.of("time", "sightseeing", "synthesis");
+
+        public int getMaxCasRetries() { return maxCasRetries; }
+        public void setMaxCasRetries(int maxCasRetries) { this.maxCasRetries = maxCasRetries; }
 
         public List<String> getEphemeralSlotKeys() { return ephemeralSlotKeys; }
-        public void setEphemeralSlotKeys(List<String> ephemeralSlotKeys) { this.ephemeralSlotKeys = ephemeralSlotKeys; }  
+        public void setEphemeralSlotKeys(List<String> ephemeralSlotKeys) { this.ephemeralSlotKeys = ephemeralSlotKeys; }
     }
-    
+
     public static class Eval {
         private double semanticThreshold = 0.78;
         private boolean passOnSemanticMatch = false;
 
-        public double getSemanticThreshold() {
-            return semanticThreshold;
-        }
+        public double getSemanticThreshold() { return semanticThreshold; }
+        public void setSemanticThreshold(double semanticThreshold) { this.semanticThreshold = semanticThreshold; }
 
-        public void setSemanticThreshold(double semanticThreshold) {
-            this.semanticThreshold = semanticThreshold;
-        }
-
-        public boolean isPassOnSemanticMatch() {
-            return passOnSemanticMatch;
-        }
-
-        public void setPassOnSemanticMatch(boolean passOnSemanticMatch) {
-            this.passOnSemanticMatch = passOnSemanticMatch;
-        }
-    }    
+        public boolean isPassOnSemanticMatch() { return passOnSemanticMatch; }
+        public void setPassOnSemanticMatch(boolean passOnSemanticMatch) { this.passOnSemanticMatch = passOnSemanticMatch; }
+    }
 }

@@ -1,6 +1,7 @@
 package com.aiops.context.blackboard.bus;
 
 import com.aiops.context.blackboard.agent.BlackboardAgent;
+import com.aiops.context.blackboard.exception.SessionExpiredException;
 import com.aiops.context.blackboard.model.BlackboardEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -97,6 +98,9 @@ public class BlackboardWorkerLoop implements SmartLifecycle {
                     agent.onEvent(event);
                 }
             }
+            streamBus.acknowledge(record.getId());
+        } catch (SessionExpiredException e) {
+            log.debug("Discarding expired-session Blackboard stream record id={}: {}", record.getId(), e.getMessage());
             streamBus.acknowledge(record.getId());
         } catch (IllegalArgumentException | IllegalStateException e) {
             if (e.getMessage() != null && (e.getMessage().contains("not found") || e.getMessage().contains("Missing Blackboard state"))) {

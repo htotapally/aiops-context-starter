@@ -6,6 +6,7 @@ import com.aiops.context.blackboard.bus.RedisStreamBlackboardBus;
 import com.aiops.context.blackboard.repository.BlackboardRepository;
 import com.aiops.context.blackboard.repository.RedisBlackboardRepository;
 import com.aiops.context.blackboard.store.BlackboardStateStore;
+import com.aiops.context.evals.LangfuseEvalReporter;
 import com.aiops.context.evals.SemanticAssertionEvaluator;
 import com.aiops.context.memory.LongTermMemoryStore;
 import com.aiops.context.memory.Mem0MemoryService;
@@ -124,18 +125,27 @@ public class AiopsContextAutoConfiguration {
     ) {
         return new BlackboardWorkerLoop(streamBus, agents, properties.getBlackboard().isWorkerEnabled());
     }
-    
+
+    // --- Evaluation & Semantic Assertion Support ---
+
     @Bean
     @ConditionalOnMissingBean
+    @ConditionalOnClass(EmbeddingModel.class)
     public SemanticAssertionEvaluator semanticAssertionEvaluator(
             ObjectProvider<EmbeddingModel> embeddingModelProvider,
             AiopsContextProperties properties
     ) {
         return new SemanticAssertionEvaluator(
-                embeddingModelProvider.getIfAvailable(), // nullable: falls back cleanly to Tier A + Tier B
+                embeddingModelProvider.getIfAvailable(),
                 properties.getEval().getSemanticThreshold(),
                 properties.getEval().isPassOnSemanticMatch()
         );
     }
-    
+
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "aiops.langfuse", name = "enabled", havingValue = "true", matchIfMissing = true)
+    public LangfuseEvalReporter langfuseEvalReporter(AiopsContextProperties properties) {
+        return new LangfuseEvalReporter(properties.getLangfuse());
+    }
 }
