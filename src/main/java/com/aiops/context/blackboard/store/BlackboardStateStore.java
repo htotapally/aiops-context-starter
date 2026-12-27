@@ -1,5 +1,6 @@
 package com.aiops.context.blackboard.store;
 
+import com.aiops.context.blackboard.exception.SessionExpiredException;
 import com.aiops.context.blackboard.model.BlackboardState;
 import com.aiops.context.config.AiopsContextProperties;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -9,11 +10,11 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.UnaryOperator;
 
 public class BlackboardStateStore {
-
-    private static final int MAX_CAS_RETRIES = 5;
 
     private static final String CAS_LUA_SCRIPT = """
             local current = redis.call('HGET', KEYS[1], 'version')
@@ -149,9 +150,10 @@ public class BlackboardStateStore {
             String userId, String sessionId, String agentName,
             String slotKey, Object slotValue, UnaryOperator<BlackboardState> statusTransition
     ) {
-        for (int attempt = 1; attempt <= MAX_CAS_RETRIES; attempt++) {
+        int maxRetries = Math.max(1, config.getMaxCasRetries());
+        for (int attempt = 1; attempt <= maxRetries; attempt++) {
             BlackboardState current = load(userId, sessionId)
-                    .orElseThrow(() -> new IllegalArgumentException("Blackboard session not found: " + sessionId));
+                    .orElseThrow(() -> new SessionExpiredException("Blackboard session not found or expired: " + sessionId));
             Map<String, Object> updatedSlots = new LinkedHashMap<>(current.slots());
             updatedSlots.put(slotKey, slotValue);
             List<String> updatedContributors = new ArrayList<>(current.contributors());
@@ -164,9 +166,12 @@ public class BlackboardStateStore {
             try {
                 return compareAndSwap(current.version(), candidate);
             } catch (OptimisticLockConflictException conflict) {
-                if (attempt == MAX_CAS_RETRIES) throw conflict;
+                if (attempt == maxRetries) throw conflict;
+                // Brief jittered backoff (0.2ms - 1.5ms) to prevent Virtual Thread CAS livelock
+                long jitterNanos = ThreadLocalRandom.current().nextLong(200_000L, 1_500_000L);
+                LockSupport.parkNanos(jitterNanos);
             }
         }
-        throw new OptimisticLockConflictException("Exhausted CAS retries for session=" + sessionId);
+        throw new OptimisticLockConflictException("Exhausted CAS retries (" + maxRetries + ") for session=" + sessionId);
     }
 }

@@ -6,6 +6,7 @@ import com.aiops.context.blackboard.bus.RedisStreamBlackboardBus;
 import com.aiops.context.blackboard.repository.BlackboardRepository;
 import com.aiops.context.blackboard.repository.RedisBlackboardRepository;
 import com.aiops.context.blackboard.store.BlackboardStateStore;
+import com.aiops.context.evals.SemanticAssertionEvaluator;
 import com.aiops.context.memory.LongTermMemoryStore;
 import com.aiops.context.memory.Mem0MemoryService;
 import com.aiops.context.memory.NoOpMemoryStore;
@@ -13,9 +14,12 @@ import com.aiops.context.observability.LangfuseObservationHandler;
 import com.aiops.context.observability.LangfuseObservationPredicate;
 import com.aiops.context.observability.LangfuseSpanObservationFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
+
 import io.micrometer.observation.aop.ObservedAspect;
 import io.opentelemetry.api.trace.Span;
 import org.springframework.ai.chat.observation.ChatModelObservationContext;
+import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -120,4 +124,18 @@ public class AiopsContextAutoConfiguration {
     ) {
         return new BlackboardWorkerLoop(streamBus, agents, properties.getBlackboard().isWorkerEnabled());
     }
+    
+    @Bean
+    @ConditionalOnMissingBean
+    public SemanticAssertionEvaluator semanticAssertionEvaluator(
+            ObjectProvider<EmbeddingModel> embeddingModelProvider,
+            AiopsContextProperties properties
+    ) {
+        return new SemanticAssertionEvaluator(
+                embeddingModelProvider.getIfAvailable(), // nullable: falls back cleanly to Tier A + Tier B
+                properties.getEval().getSemanticThreshold(),
+                properties.getEval().isPassOnSemanticMatch()
+        );
+    }
+    
 }
