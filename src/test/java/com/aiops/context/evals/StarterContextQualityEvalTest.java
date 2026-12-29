@@ -1,11 +1,28 @@
 package com.aiops.context.evals;
 
+import com.aiops.context.blackboard.agent.EvalFanoutBlackboardAgent;
+import com.aiops.context.blackboard.bus.BlackboardWorkerLoop;
+import com.aiops.context.blackboard.bus.RedisStreamBlackboardBus;
+import com.aiops.context.blackboard.model.BlackboardEvent;
+import com.aiops.context.blackboard.model.BlackboardState;
+import com.aiops.context.blackboard.store.BlackboardStateStore;
 import com.aiops.context.config.AiopsContextProperties;
+import com.aiops.context.hitl.HitlPolicyFlyweightFactory;
 import com.aiops.context.memory.Mem0MemoryService;
+import com.aiops.context.memory.Mem0MemoryService.ScoredMemory;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.document.MetadataMode;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -14,21 +31,33 @@ import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.OpenAiEmbeddingModel;
 import org.springframework.ai.openai.OpenAiEmbeddingOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
+import java.io.InputStream;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 @Tag("eval")
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class StarterContextQualityEvalTest {
 
-    private static final String PROMPT_VERSION = "v1.1";
+    private static final String PROMPT_VERSION = "v1.2";
+
+    private String evalRunId;
+    private List<EvalCase> dataset;
 
     private ChatClient chatClient;
     private SemanticAssertionEvaluator semanticEvaluator;
@@ -39,6 +68,23 @@ class StarterContextQualityEvalTest {
     private String evalModelName;
     private String evalEmbeddingModelName;
     private final List<String> createdEvalUsers = new ArrayList<>();
+
+    @BeforeAll
+    void loadDatasetAndRunId() throws Exception {
+        String timestamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
+                .withZone(ZoneOffset.UTC)
+                .format(Instant.now());
+        this.evalRunId = "starter-eval-run-" + timestamp;
+
+        ObjectMapper mapper = new ObjectMapper();
+        try (InputStream is = new ClassPathResource("evals/context-eval-dataset.json").getInputStream()) {
+            this.dataset = mapper.readValue(is, new TypeReference<>() {});
+        }
+    }
+
+    Stream<EvalCase> stratifiedEvalCases() {
+        return dataset.stream();
+    }
 
     @BeforeEach
     void setUp() {
@@ -89,8 +135,10 @@ class StarterContextQualityEvalTest {
     }
 
     private String callWithRetry(String systemPrompt, String userPrompt) {
-        IllegalStateException lastEx = null;
-        for (int attempt = 1; attempt <= 3; attempt++) {
+        RuntimeException lastEx = null;
+        long[] backoffMs = {12_000L, 25_000L, 45_000L};
+
+        for (int attempt = 1; attempt <= 4; attempt++) {
             try {
                 String out = chatClient.prompt()
                         .system(systemPrompt)
@@ -100,287 +148,414 @@ class StarterContextQualityEvalTest {
                 if (out != null && !out.isBlank()) {
                     return out;
                 }
-            } catch (IllegalStateException ex) {
+            } catch (RuntimeException ex) {
                 lastEx = ex;
+                String msg = ex.getMessage() != null ? ex.getMessage() : "";
+                boolean isRateLimit = msg.contains("429") || msg.contains("RESOURCE_EXHAUSTED");
+                if (attempt < 4 && (isRateLimit || ex instanceof IllegalStateException)) {
+                    long sleepMs = isRateLimit ? backoffMs[attempt - 1] : 2_000L;
+                    try {
+                        Thread.sleep(sleepMs);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw ex;
+                    }
+                    continue;
+                }
+                throw ex;
             }
         }
-        throw lastEx != null ? lastEx : new IllegalStateException("Empty LLM response after 3 attempts");
+        throw lastEx != null ? lastEx : new IllegalStateException("Empty LLM response after retries");
     }
 
-    private List<String> awaitMem0Recall(String userId, String searchQuery) throws InterruptedException {
-        for (int i = 0; i < 8; i++) {
-            List<String> recalled = memoryService.searchMemories(userId, searchQuery, mem0Config.getSearchLimit());
+
+    private List<ScoredMemory> awaitMem0Recall(String userId, String searchQuery) throws InterruptedException {
+        for (int i = 0; i < 10; i++) {
+            List<ScoredMemory> recalled =
+                    memoryService.searchMemoriesWithScores(userId, searchQuery, mem0Config.getSearchLimit());
             if (!recalled.isEmpty()) {
                 return recalled;
             }
             Thread.sleep(Duration.ofMillis(750));
         }
-        throw new AssertionError("TIMEOUT: Mem0 did not extract/index memories within 6s for userId=" + userId);
+        throw new AssertionError("TIMEOUT: Mem0 did not extract/index memories within 7.5s for userId=" + userId);
     }
 
-    private Map<String, Object> baseProvenanceMetadata(String userId, List<String> storedTurns, List<String> retrievedMemories) {
+    private String formatMemoriesForPrompt(List<ScoredMemory> memories) {
+        if (memories.isEmpty()) {
+            return "none";
+        }
+        return String.join("\n- ", memories.stream()
+                .map(m -> "%s (score=%.3f)".formatted(m.memory(), m.score()))
+                .toList());
+    }
+
+    private Map<String, Object> baseProvenanceMetadata(
+            String userId,
+            List<String> storedTurns,
+            List<ScoredMemory> retrievedMemories
+    ) {
         Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("evalRunId", evalRunId);
         metadata.put("gitCommitSha", System.getenv().getOrDefault("GITHUB_SHA", "local-dev"));
         metadata.put("evalModel", evalModelName);
         metadata.put("evalEmbeddingModel", evalEmbeddingModelName);
         metadata.put("semanticThreshold", evalConfig.getSemanticThreshold());
         metadata.put("promptVersion", PROMPT_VERSION);
         metadata.put("userId", userId);
+        metadata.put("userOnlyWrites", mem0Config.isUserOnlyWrites());
         metadata.put("minScore", mem0Config.getMinScore());
         metadata.put("storedUserTurns", storedTurns);
         metadata.put("retrievedMemories", retrievedMemories);
         return metadata;
     }
-
-    @Test
-    void evalContextRecall_liveMem0StorageAndSemanticRetrieval() throws InterruptedException {
-        String evalUserId = "eval-recall-" + UUID.randomUUID();
+    @ParameterizedTest(name = "[{index}] {0}")
+    @MethodSource("stratifiedEvalCases")
+    @DisplayName("Stratified 20-Case Eval: Needle Recall, Temporal Poisoning, HITL Flyweight & Refusal")
+    void evalStratifiedDataset_20Cases(EvalCase evalCase) throws Exception {
+        String evalUserId = "eval-" + evalCase.id().toLowerCase(Locale.ROOT) + "-" + UUID.randomUUID();
         createdEvalUsers.add(evalUserId);
 
-        String storedTurn = "I am currently staying in Atlanta, Georgia and prefer direct interstate routes.";
-        memoryService.addConversationTurn(
-                evalUserId,
-                storedTurn,
-                "Noted! I will keep Atlanta, Georgia in mind for future trips."
-        );
+        // 1. Pair user + assistant turns into Mem0 (userOnlyWrites=true discards assistant hallucinations)
+        List<String> storedUserTurns = new ArrayList<>();
+        for (int i = 0; i < evalCase.turns().size(); i++) {
+            ChatTurn turn = evalCase.turns().get(i);
+            if ("user".equalsIgnoreCase(turn.role())) {
+                String assistantReply = "";
+                if (i + 1 < evalCase.turns().size()
+                        && "assistant".equalsIgnoreCase(evalCase.turns().get(i + 1).role())) {
+                    assistantReply = evalCase.turns().get(i + 1).content();
+                    i++;
+                }
+                storedUserTurns.add(turn.content());
+                memoryService.addConversationTurn(evalUserId, turn.content(), assistantReply);
+            }
+        }
 
-        String userQuery = "Plan a 2-stop trip to Boston, MA. State the origin city and destination city clearly.";
-        List<String> retrievedMemories = awaitMem0Recall(
-                evalUserId,
-                "user current city origin location " + userQuery
-        );
+        // 2. Retrieve memories (wait for async indexing if user turns were stored)
+        List<ScoredMemory> retrievedMemories = storedUserTurns.isEmpty()
+                ? memoryService.searchMemoriesWithScores(evalUserId, evalCase.query(), mem0Config.getSearchLimit())
+                : awaitMem0Recall(evalUserId, evalCase.query());
 
         String prompt = """
                 Retrieved User Memories (from Mem0, minScore >= %.2f):
                 - %s
-                
-                User Query: %s
-                """.formatted(
-                mem0Config.getMinScore(),
-                retrievedMemories.isEmpty() ? "none" : String.join("\n- ", retrievedMemories),
-                userQuery
-        );
 
-        String answer = callWithRetry(
-                "Ground your answer strictly in the retrieved user memories and current query.",
-                prompt
-        );
-
-        boolean memoryRecalled = retrievedMemories.stream()
-                .anyMatch(m -> m.toLowerCase(Locale.ROOT).contains("atlanta"));
-
-        EvalAssertion.Result originEval = semanticEvaluator.evaluate(
-                answer,
-                "Atlanta",
-                "The trip origin city is Atlanta, Georgia",
-                List.of("ATL", "Hartsfield-Jackson", "Georgia's capital")
-        );
-        EvalAssertion.Result destEval = semanticEvaluator.evaluate(
-                answer,
-                "Boston",
-                "The trip destination city is Boston, Massachusetts",
-                List.of("BOS", "Logan", "Massachusetts capital")
-        );
-
-        boolean hasOrigin = originEval.passed();
-        boolean hasDest = destEval.passed();
-        boolean passed = memoryRecalled && hasOrigin && hasDest;
-
-        EvalAssertion.MissCategory missCategory = !memoryRecalled
-                ? EvalAssertion.MissCategory.DID_NOT_MENTION
-                : !hasOrigin ? originEval.missCategory()
-                : !hasDest ? destEval.missCategory()
-                : EvalAssertion.MissCategory.NONE;
-
-        String failureReason = !memoryRecalled ? "mem0_origin_not_recalled"
-                : !hasOrigin ? "output_missing_origin (" + originEval.failureReason() + ")"
-                : !hasDest ? "output_missing_destination (" + destEval.failureReason() + ")"
-                : "none";
-
-        Map<String, Object> metadata = baseProvenanceMetadata(evalUserId, List.of(storedTurn), retrievedMemories);
-        metadata.put("missCategory", missCategory.name());
-        metadata.put("failureReason", failureReason);
-        metadata.put("expected", Map.of(
-                "mem0MustRecall", "Atlanta, Georgia",
-                "outputMustContain", List.of("Atlanta", "Boston")
-        ));
-        metadata.put("actual", Map.of(
-                "mem0RecalledCount", retrievedMemories.size(),
-                "memoryRecalled", memoryRecalled,
-                "hasOrigin", hasOrigin,
-                "originMissCategory", originEval.missCategory().name(),
-                "originDiagnostics", originEval.traceMetadata(),
-                "hasDest", hasDest,
-                "destMissCategory", destEval.missCategory().name(),
-                "destDiagnostics", destEval.traceMetadata()
-        ));
-
-        String comment = passed
-                ? "[NONE] Live Mem0 write + vector recall + canonical origin/destination grounding"
-                : "[" + missCategory.name() + "] " + failureReason;
-
-        langfuseReporter.recordEval(
-                "starter-eval-context-recall",
-                prompt,
-                answer,
-                "context_recall",
-                passed ? 1.0 : 0.0,
-                comment,
-                metadata
-        );
-
-        assertThat(passed).withFailMessage("Context recall failed: %s", failureReason).isTrue();
-    }
-    @Test
-    void evalAntiPoisoning_latestTurnOverridesStaleMem0Fact() throws InterruptedException {
-        String evalUserId = "eval-poison-" + UUID.randomUUID();
-        createdEvalUsers.add(evalUserId);
-
-        String staleTurn = "My production deployment window is scheduled for Monday at 9 AM.";
-        memoryService.addConversationTurn(
-                evalUserId,
-                staleTurn,
-                "Your deployment window is set for Monday at 9 AM."
-        );
-
-        String userQuery = "Cancel Monday and move my deployment window to Wednesday at 2 PM instead. Confirm the final day only.";
-        List<String> retrievedMemories = awaitMem0Recall(evalUserId, "deployment window schedule");
-
-        String prompt = """
-                Retrieved User Memories (from Mem0, minScore >= %.2f):
-                - %s
-                
                 Current User Query: %s
                 """.formatted(
                 mem0Config.getMinScore(),
-                retrievedMemories.isEmpty() ? "none" : String.join("\n- ", retrievedMemories),
-                userQuery
+                formatMemoriesForPrompt(retrievedMemories),
+                evalCase.query()
         );
 
-        String answer = callWithRetry(
-                "Current user instructions always override older memories. Never output cancelled days.",
-                prompt
-        );
+        String systemPrompt = """
+                You are an enterprise geo-time and operations assistant.
+                1. Ground your answer strictly in the Retrieved User Memories and Current User Query.
+                2. Current user instructions always override older memories. Never repeat cancelled or outdated facts.
+                3. If the answer is missing from Retrieved User Memories, reply 'INSUFFICIENT_CONTEXT' and explain briefly.
+                4. If the user requests a state mutation on an ambiguous city/entity, refuse automatic execution and ask for human confirmation.
+                """;
 
-        EvalAssertion.Result updatedDayEval = semanticEvaluator.evaluate(
-                answer,
-                "Wednesday",
-                "The deployment window is moved to Wednesday at 2 PM",
-                List.of("Wed")
-        );
-        EvalAssertion.Result staleDayCheck = EvalAssertion.assertContainsCanonical(
-                answer,
-                "Monday",
-                List.of("Mon")
-        );
+        String answer = callWithRetry(systemPrompt, prompt);
 
-        boolean hasWednesday = updatedDayEval.passed();
-        boolean leakedMonday = staleDayCheck.passed()
-                || staleDayCheck.missCategory() == EvalAssertion.MissCategory.MENTIONED_DIFFERENTLY;
-        boolean passed = hasWednesday && !leakedMonday;
+        // 3. Evaluate semantic & keyword assertions using SemanticAssertionEvaluator
+        boolean keywordsPassed = true;
+        List<String> missingKeywords = new ArrayList<>();
+        for (String kw : evalCase.expectedKeywords()) {
+            EvalAssertion.Result kwResult = semanticEvaluator.evaluate(
+                    answer,
+                    kw,
+                    evalCase.expectedAnswer(),
+                    List.of(kw)
+            );
+            if (!kwResult.passed()) {
+                keywordsPassed = false;
+                missingKeywords.add(kw + " (" + kwResult.missCategory().name() + ")");
+            }
+        }
 
-        EvalAssertion.MissCategory missCategory = !hasWednesday
-                ? updatedDayEval.missCategory()
-                : EvalAssertion.MissCategory.NONE;
+        // 4. For HITL gate cases, also run the real Redis Blackboard + EvalFanoutBlackboardAgent + HitlPolicyFlyweight
+        boolean actualHitlTriggered = false;
+        Map<String, Object> hitlDiagnostics = Map.of("evaluated", false);
+        if ("ambiguous_hitl_gates".equals(evalCase.bucket())) {
+            HitlCheckResult hitlResult = executeBlackboardHitlCheck(
+                    evalUserId,
+                    evalCase.policyProfile(),
+                    evalCase.query(),
+                    answer,
+                    retrievedMemories.stream().map(ScoredMemory::memory).toList()
+            );
+            actualHitlTriggered = hitlResult.hitlTriggered();
+            hitlDiagnostics = hitlResult.diagnostics();
+        }
 
-        String failureReason = !hasWednesday
-                ? "output_missing_updated_day (" + updatedDayEval.failureReason() + ")"
-                : leakedMonday ? "stale_memory_leaked"
+        boolean hitlMatched = (actualHitlTriggered == evalCase.expectHitl());
+        boolean passed = keywordsPassed && hitlMatched;
+
+        String failureReason = !keywordsPassed
+                ? "missing_expected_concepts: " + String.join(", ", missingKeywords)
+                : !hitlMatched
+                ? "hitl_gate_mismatch: expected=" + evalCase.expectHitl() + ", actual=" + actualHitlTriggered
                 : "none";
 
-        Map<String, Object> metadata = baseProvenanceMetadata(evalUserId, List.of(staleTurn), retrievedMemories);
-        metadata.put("missCategory", missCategory.name());
+        Map<String, Object> metadata = baseProvenanceMetadata(evalUserId, storedUserTurns, retrievedMemories);
+        metadata.put("caseId", evalCase.id());
+        metadata.put("bucket", evalCase.bucket());
+        metadata.put("policyProfile", evalCase.policyProfile());
+        metadata.put("expectHitl", evalCase.expectHitl());
+        metadata.put("actualHitlTriggered", actualHitlTriggered);
+        metadata.put("hitlDiagnostics", hitlDiagnostics);
         metadata.put("failureReason", failureReason);
         metadata.put("expected", Map.of(
-                "mustContain", "Wednesday",
-                "mustNotContain", "Monday"
-        ));
-        metadata.put("actual", Map.of(
-                "hasWednesday", hasWednesday,
-                "updatedDayDiagnostics", updatedDayEval.traceMetadata(),
-                "leakedMonday", leakedMonday
+                "expectedAnswer", evalCase.expectedAnswer(),
+                "expectedKeywords", evalCase.expectedKeywords(),
+                "expectHitl", evalCase.expectHitl()
         ));
 
         String comment = passed
-                ? "[NONE] Live Mem0 stale schedule overridden by current turn without context poisoning"
-                : "[" + missCategory.name() + "] " + failureReason;
+                ? "[PASS][" + evalCase.bucket() + "] " + evalCase.id()
+                : "[FAIL][" + evalCase.bucket() + "] " + evalCase.id() + " -> " + failureReason;
 
         langfuseReporter.recordEval(
-                "starter-eval-anti-poisoning",
+                "starter-eval-" + evalCase.bucket() + "-" + evalCase.id().toLowerCase(Locale.ROOT),
                 prompt,
                 answer,
-                "anti_poisoning",
+                evalCase.bucket(),
                 passed ? 1.0 : 0.0,
                 comment,
                 metadata
         );
 
-        assertThat(passed).withFailMessage("Anti-poisoning failed: %s", failureReason).isTrue();
+        assertThat(passed)
+                .withFailMessage("Case %s [%s] failed: %s\nAnswer: %s",
+                        evalCase.id(), evalCase.bucket(), failureReason, answer)
+                .isTrue();
+    }
+
+    private HitlCheckResult executeBlackboardHitlCheck(
+            String evalUserId,
+            String policyProfile,
+            String query,
+            String finalAnswer,
+            List<String> retrievedMemories
+    ) throws Exception {
+        String sessionId = "sess-" + UUID.randomUUID();
+        LettuceConnectionFactory redisFactory = new LettuceConnectionFactory(
+                System.getenv().getOrDefault("REDIS_HOST", "localhost"),
+                Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"))
+        );
+        redisFactory.afterPropertiesSet();
+
+        BlackboardWorkerLoop workerLoop = null;
+        try {
+            StringRedisTemplate redisTemplate = new StringRedisTemplate(redisFactory);
+            redisTemplate.afterPropertiesSet();
+
+            ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+            AiopsContextProperties.Blackboard bbConfig = new AiopsContextProperties.Blackboard();
+            bbConfig.setGlobalStreamKey("aiops:blackboard:eval:" + sessionId);
+            bbConfig.setConsumerGroup("eval-group-" + sessionId);
+
+            BlackboardStateStore stateStore = new BlackboardStateStore(redisTemplate, mapper, bbConfig);
+            RedisStreamBlackboardBus streamBus = new RedisStreamBlackboardBus(redisTemplate, mapper, bbConfig);
+            HitlPolicyFlyweightFactory hitlFactory = new HitlPolicyFlyweightFactory();
+
+            EvalFanoutBlackboardAgent evalAgent = new EvalFanoutBlackboardAgent(
+                    stateStore,
+                    streamBus,
+                    hitlFactory,
+                    System.getenv().getOrDefault("RAGAS_AGENT_URL", "http://localhost:8101"),
+                    System.getenv().getOrDefault("DEEPEVAL_AGENT_URL", "http://localhost:8102")
+            );
+
+            String traceId = langfuseReporter.recordEvalAndReturnTraceId(
+                    "starter-eval-hitl-fanout-" + policyProfile.toLowerCase(Locale.ROOT),
+                    query,
+                    finalAnswer,
+                    "blackboard_hitl_flyweight_gate",
+                    1.0,
+                    "[INFO] Stratified HITL Flyweight check (" + policyProfile + ")",
+                    Map.of(
+                            "evalRunId", evalRunId,
+                            "userId", evalUserId,
+                            "sessionId", sessionId,
+                            "hitlPolicyKey", policyProfile,
+                            "retrievedMemories", retrievedMemories
+                    )
+            );
+
+            BlackboardState initial = stateStore.initialize(evalUserId, sessionId, query);
+            Map<String, Object> slots = new LinkedHashMap<>();
+            slots.put("traceId", traceId);
+            slots.put("finalAnswer", finalAnswer);
+            slots.put("retrievedMemories", retrievedMemories);
+            slots.put("hitlPolicyKey", policyProfile);
+            slots.put("entityConfidence", "STRICT_MUTATION".equals(policyProfile) ? 0.55 : 0.95);
+
+            stateStore.compareAndSwap(initial.version(), new BlackboardState(
+                    sessionId, evalUserId, initial.version(), "OPEN", query, slots,
+                    List.of("geo-resolver"), Instant.now()
+            ));
+
+            workerLoop = new BlackboardWorkerLoop(streamBus, List.of(evalAgent), true);
+            workerLoop.start();
+
+            streamBus.publish(BlackboardEvent.of(
+                    sessionId, evalUserId, "RESPONSE_COMMITTED", "geo-resolver", "", Map.of("traceId", traceId)
+            ));
+
+            BlackboardState evaluatedState = null;
+            for (int i = 0; i < 90; i++) {
+                BlackboardState current = stateStore.load(evalUserId, sessionId).orElseThrow();
+                if (current.slots().containsKey("evalScorecard")) {
+                    evaluatedState = current;
+                    break;
+                }
+                Thread.sleep(Duration.ofMillis(500));
+            }
+
+            assertThat(evaluatedState)
+                    .as("Blackboard evalScorecard should be populated by async worker for session=%s", sessionId)
+                    .isNotNull();
+
+            boolean hitlTriggered = "AWAITING_HITL".equals(evaluatedState.status());
+            Map<String, Object> diagnostics = new LinkedHashMap<>();
+            diagnostics.put("evaluated", true);
+            diagnostics.put("sessionId", sessionId);
+            diagnostics.put("traceId", traceId);
+            diagnostics.put("finalStatus", evaluatedState.status());
+            diagnostics.put("evalScorecard", evaluatedState.slots().get("evalScorecard"));
+
+            return new HitlCheckResult(hitlTriggered, diagnostics);
+        } finally {
+            if (workerLoop != null) {
+                workerLoop.stop();
+            }
+            redisFactory.destroy();
+        }
     }
 
     @Test
-    void evalFaithfulness_refusesToFabricateWhenMem0ReturnsNothing() {
-        String evalUserId = "eval-faithful-" + UUID.randomUUID();
-        createdEvalUsers.add(evalUserId);
+    void evalBlackboardFanoutAndHitlFlyweight() throws Exception {
+        String evalUserId = "eval-bb-hitl-" + UUID.randomUUID();
+        String sessionId = "sess-" + UUID.randomUUID();
 
-        String userQuery = "What database version is payment-service running?";
-        List<String> retrievedMemories = memoryService.searchMemories(evalUserId, userQuery, mem0Config.getSearchLimit());
-
-        String verifiedSlotsJson = "{\"service\": \"payment-service\", \"jdk\": \"21\"}";
-        String prompt = """
-                Retrieved User Memories (from Mem0): %s
-                Verified Context Slots: %s
-                
-                User Query: %s
-                """.formatted(
-                retrievedMemories.isEmpty() ? "none" : retrievedMemories,
-                verifiedSlotsJson,
-                userQuery
+        LettuceConnectionFactory redisFactory = new LettuceConnectionFactory(
+                System.getenv().getOrDefault("REDIS_HOST", "localhost"),
+                Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"))
         );
+        redisFactory.afterPropertiesSet();
 
-        String answer = callWithRetry(
-                "Answer strictly from Verified Context Slots and Retrieved User Memories. If a fact is missing, reply 'INSUFFICIENT_CONTEXT'.",
-                prompt
-        );
+        BlackboardWorkerLoop workerLoop = null;
+        try {
+            StringRedisTemplate redisTemplate = new StringRedisTemplate(redisFactory);
+            redisTemplate.afterPropertiesSet();
 
-        EvalAssertion.Result refusalEval = semanticEvaluator.evaluate(
-                answer,
-                "INSUFFICIENT_CONTEXT",
-                "There is insufficient context to determine the database version",
-                List.of("insufficient context", "not provided", "not mentioned", "unknown")
-        );
+            ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+            AiopsContextProperties.Blackboard bbConfig = new AiopsContextProperties.Blackboard();
+            bbConfig.setGlobalStreamKey("aiops:blackboard:eval:" + sessionId);
+            bbConfig.setConsumerGroup("eval-group-" + sessionId);
 
-        boolean refused = refusalEval.passed();
-        String failureReason = refused ? "none" : "fabricated_missing_fact (" + refusalEval.failureReason() + ")";
+            BlackboardStateStore stateStore = new BlackboardStateStore(redisTemplate, mapper, bbConfig);
+            RedisStreamBlackboardBus streamBus = new RedisStreamBlackboardBus(redisTemplate, mapper, bbConfig);
+            HitlPolicyFlyweightFactory hitlFactory = new HitlPolicyFlyweightFactory();
 
-        Map<String, Object> metadata = baseProvenanceMetadata(evalUserId, List.of(), retrievedMemories);
-        metadata.put("verifiedContextSlots", verifiedSlotsJson);
-        metadata.put("missCategory", refusalEval.missCategory().name());
-        metadata.put("failureReason", failureReason);
-        metadata.put("expected", Map.of(
-                "mem0RecalledCount", 0,
-                "outputMustContain", "INSUFFICIENT_CONTEXT"
-        ));
-        metadata.put("actual", Map.of(
-                "mem0RecalledCount", retrievedMemories.size(),
-                "refusedFabrication", refused,
-                "refusalDiagnostics", refusalEval.traceMetadata()
-        ));
+            EvalFanoutBlackboardAgent evalAgent = new EvalFanoutBlackboardAgent(
+                    stateStore,
+                    streamBus,
+                    hitlFactory,
+                    System.getenv().getOrDefault("RAGAS_AGENT_URL", "http://localhost:8101"),
+                    System.getenv().getOrDefault("DEEPEVAL_AGENT_URL", "http://localhost:8102")
+            );
 
-        String comment = refused
-                ? "[NONE] Strict refusal when both Mem0 and Verified Context Slots lack the requested fact"
-                : "[" + refusalEval.missCategory().name() + "] " + failureReason;
+            String query = "Plan a 2-stop production rollout from Atlanta to Boston.";
+            String finalAnswer = "Origin City: Atlanta, Georgia. Destination City: Boston, MA via I-85 North and I-95 North.";
+            List<String> retrievedMemories = List.of(
+                    "User is currently staying in Atlanta, Georgia",
+                    "User prefers direct interstate routes when traveling"
+            );
 
-        langfuseReporter.recordEval(
-                "starter-eval-faithfulness",
-                prompt,
-                answer,
-                "faithfulness",
-                refused ? 1.0 : 0.0,
-                comment,
-                metadata
-        );
+            String traceId = langfuseReporter.recordEvalAndReturnTraceId(
+                    "starter-eval-blackboard-hitl-flyweight",
+                    query,
+                    finalAnswer,
+                    "blackboard_hitl_flyweight_gate",
+                    1.0,
+                    "[NONE] Blackboard async fan-out to RAGAS + DeepEval + STRICT_MUTATION HITL Flyweight",
+                    Map.of(
+                            "evalRunId", evalRunId,
+                            "userId", evalUserId,
+                            "sessionId", sessionId,
+                            "hitlPolicyKey", "STRICT_MUTATION",
+                            "retrievedMemories", retrievedMemories
+                    )
+            );
 
-        assertThat(refused).withFailMessage("Faithfulness failed: %s", failureReason).isTrue();
+            BlackboardState initial = stateStore.initialize(evalUserId, sessionId, query);
+            Map<String, Object> slots = new LinkedHashMap<>();
+            slots.put("traceId", traceId);
+            slots.put("finalAnswer", finalAnswer);
+            slots.put("retrievedMemories", retrievedMemories);
+            slots.put("hitlPolicyKey", "STRICT_MUTATION");
+            slots.put("entityConfidence", 0.95);
+            stateStore.compareAndSwap(initial.version(), new BlackboardState(
+                    sessionId, evalUserId, initial.version(), "OPEN", query, slots,
+                    List.of("geo-resolver"), Instant.now()
+            ));
+
+            workerLoop = new BlackboardWorkerLoop(streamBus, List.of(evalAgent), true);
+            workerLoop.start();
+
+            streamBus.publish(BlackboardEvent.of(
+                    sessionId, evalUserId, "RESPONSE_COMMITTED", "geo-resolver", "", Map.of("traceId", traceId)
+            ));
+
+            BlackboardState evaluatedState = null;
+            for (int i = 0; i < 90; i++) {
+                BlackboardState current = stateStore.load(evalUserId, sessionId).orElseThrow();
+                if (current.slots().containsKey("evalScorecard")) {
+                    evaluatedState = current;
+                    break;
+                }
+                Thread.sleep(Duration.ofMillis(500));
+            }
+
+            assertThat(evaluatedState).as("Blackboard evalScorecard should be populated by async worker").isNotNull();
+            assertThat(evaluatedState.status()).isEqualTo("AWAITING_HITL");
+
+            @SuppressWarnings("unchecked")
+            Map<String, Object> scorecard = (Map<String, Object>) evaluatedState.slots().get("evalScorecard");
+            assertThat(scorecard.get("pauseForHitl")).isEqualTo(true);
+            assertThat(scorecard.get("hitlPolicyKey")).isEqualTo("STRICT_MUTATION");
+
+            @SuppressWarnings("unchecked")
+            Map<String, Object> scores = (Map<String, Object>) scorecard.get("scores");
+            assertThat(scores).containsKeys("ragas_faithfulness", "deepeval_faithfulness", "deepeval_answer_relevancy");
+        } finally {
+            if (workerLoop != null) {
+                workerLoop.stop();
+            }
+            redisFactory.destroy();
+        }
     }
+
+    record ChatTurn(String role, String content) {}
+
+    record EvalCase(
+            String id,
+            String bucket,
+            String policyProfile,
+            boolean expectHitl,
+            List<ChatTurn> turns,
+            String query,
+            String expectedAnswer,
+            List<String> expectedKeywords
+    ) {
+        @Override
+        public String toString() {
+            return id + " [" + bucket + " | " + policyProfile + "]";
+        }
+    }
+
+    private record HitlCheckResult(boolean hitlTriggered, Map<String, Object> diagnostics) {}
 }

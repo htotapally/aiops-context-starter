@@ -13,6 +13,8 @@ public class Mem0MemoryService implements LongTermMemoryStore {
 
     private static final Logger log = LoggerFactory.getLogger(Mem0MemoryService.class);
 
+    public record ScoredMemory(String memory, double score) {}
+
     private final RestClient restClient;
     private final AiopsContextProperties.Mem0 config;
 
@@ -25,6 +27,12 @@ public class Mem0MemoryService implements LongTermMemoryStore {
 
     @Override
     public List<String> searchMemories(String userId, String query, int limit) {
+        return searchMemoriesWithScores(userId, query, limit).stream()
+                .map(ScoredMemory::memory)
+                .toList();
+    }
+
+    public List<ScoredMemory> searchMemoriesWithScores(String userId, String query, int limit) {
         int effectiveLimit = (limit > 0) ? limit : config.getSearchLimit();
 
         Map<String, Object> body = Map.of(
@@ -46,14 +54,14 @@ public class Mem0MemoryService implements LongTermMemoryStore {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> results = (List<Map<String, Object>>) response.get("results");
 
-        List<String> filtered = results.stream()
-                .filter(r -> {
+        List<ScoredMemory> filtered = results.stream()
+                .map(r -> {
                     Object scoreObj = r.get("score");
                     double score = (scoreObj instanceof Number n) ? n.doubleValue() : 1.0;
-                    return score >= config.getMinScore();
+                    String memory = String.valueOf(r.getOrDefault("memory", ""));
+                    return new ScoredMemory(memory, score);
                 })
-                .map(r -> String.valueOf(r.getOrDefault("memory", "")))
-                .filter(s -> !s.isBlank())
+                .filter(sm -> !sm.memory().isBlank() && sm.score() >= config.getMinScore())
                 .limit(effectiveLimit)
                 .toList();
 
@@ -102,13 +110,31 @@ public class Mem0MemoryService implements LongTermMemoryStore {
                 "messages", messages
         );
 
-        restClient.post()
-                .uri("/memories")
-                .body(body)
-                .retrieve()
-                .toBodilessEntity();
+        RuntimeException lastEx = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                restClient.post()
+                        .uri("/memories")
+                        .body(body)
+                        .retrieve()
+                        .toBodilessEntity();
+                return;
+            } catch (RuntimeException ex) {
+                lastEx = ex;
+                if (attempt < 3) {
+                    try {
+                        Thread.sleep(2000L * attempt);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw ex;
+                    }
+                }
+            }
+        }
+        throw lastEx;
     }
-    
+
+
     @Override
     public void deleteUserMemories(String userId) {
         if (userId == null || userId.isBlank()) return;
@@ -121,5 +147,4 @@ public class Mem0MemoryService implements LongTermMemoryStore {
             log.warn("Mem0 cleanup failed for userId={}: {}", userId, e.getMessage());
         }
     }
-    
 }

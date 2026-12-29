@@ -1,6 +1,8 @@
 package com.aiops.context.evals;
 
 import com.aiops.context.config.AiopsContextProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
@@ -15,6 +17,8 @@ import java.util.Map;
 import java.util.UUID;
 
 public class LangfuseEvalReporter {
+
+    private static final Logger log = LoggerFactory.getLogger(LangfuseEvalReporter.class);
 
     private final RestClient restClient;
     private final boolean enabled;
@@ -112,7 +116,10 @@ public class LangfuseEvalReporter {
             String comment,
             Map<String, Object> metadata
     ) {
-        if (!enabled) return;
+        if (!enabled) {
+            log.debug("[LangfuseEvalReporter] Skipping Langfuse upload (disabled or missing auth credentials)");
+            return;
+        }
 
         String traceId = UUID.randomUUID().toString();
         String now = Instant.now().toString();
@@ -127,7 +134,14 @@ public class LangfuseEvalReporter {
 
         Map<String, Object> traceBody = new LinkedHashMap<>();
         traceBody.put("id", traceId);
+        traceBody.put("timestamp", now);
         traceBody.put("name", evalName);
+        if (metadata != null && metadata.get("userId") != null) {
+            String userId = String.valueOf(metadata.get("userId"));
+            if (!userId.isBlank()) {
+                traceBody.put("userId", userId);
+            }
+        }
         traceBody.put("input", input);
         traceBody.put("output", output);
         traceBody.put("tags", tags);
@@ -137,6 +151,7 @@ public class LangfuseEvalReporter {
 
         Map<String, Object> scoreBody = new LinkedHashMap<>();
         scoreBody.put("id", UUID.randomUUID().toString());
+        scoreBody.put("timestamp", now);
         scoreBody.put("traceId", traceId);
         scoreBody.put("name", metricName);
         scoreBody.put("value", score);
@@ -164,11 +179,99 @@ public class LangfuseEvalReporter {
                 )
         );
 
-        restClient.post()
-                .uri("/api/public/ingestion")
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(batch)
-                .retrieve()
-                .toBodilessEntity();
+        try {
+            restClient.post()
+                    .uri("/api/public/ingestion")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(batch)
+                    .retrieve()
+                    .toBodilessEntity();
+            log.info("[LangfuseEvalReporter] Recorded eval '{}' (metric={}, score={}, traceId={})",
+                    evalName, metricName, score, traceId);
+        } catch (Exception ex) {
+            log.warn("[LangfuseEvalReporter] Failed to ship eval '{}' (traceId={}) to Langfuse: {}",
+                    evalName, traceId, ex.getMessage());
+        }
     }
+    
+    public String recordEvalAndReturnTraceId(
+            String evalName,
+            String input,
+            String output,
+            String metricName,
+            double score,
+            String comment,
+            Map<String, Object> metadata
+    ) {
+        String traceId = UUID.randomUUID().toString();
+        recordEvalWithExplicitTraceId(traceId, evalName, input, output, metricName, score, comment, metadata);
+        return traceId;
+    }
+
+    public void recordEvalWithExplicitTraceId(
+            String traceId,
+            String evalName,
+            String input,
+            String output,
+            String metricName,
+            double score,
+            String comment,
+            Map<String, Object> metadata
+    ) {
+        if (!enabled) {
+            return;
+        }
+        String now = Instant.now().toString();
+        List<String> tags = new ArrayList<>(defaultTags);
+
+        Map<String, Object> traceBody = new LinkedHashMap<>();
+        traceBody.put("id", traceId);
+        traceBody.put("timestamp", now);
+        traceBody.put("name", evalName);
+        if (metadata != null && metadata.get("userId") != null) {
+            traceBody.put("userId", String.valueOf(metadata.get("userId")));
+        }
+        traceBody.put("input", input);
+        traceBody.put("output", output);
+        traceBody.put("tags", tags);
+        if (metadata != null && !metadata.isEmpty()) {
+            traceBody.put("metadata", metadata);
+        }
+
+        Map<String, Object> scoreBody = new LinkedHashMap<>();
+        scoreBody.put("id", UUID.randomUUID().toString());
+        scoreBody.put("timestamp", now);
+        scoreBody.put("traceId", traceId);
+        scoreBody.put("name", metricName);
+        scoreBody.put("value", score);
+        if (comment != null && !comment.isBlank()) {
+            scoreBody.put("comment", comment);
+        }
+        if (metadata != null && !metadata.isEmpty()) {
+            scoreBody.put("metadata", metadata);
+        }
+
+        Map<String, Object> batch = Map.of(
+                "batch", List.of(
+                        Map.of("id", UUID.randomUUID().toString(), "timestamp", now, "type", "trace-create", "body", traceBody),
+                        Map.of("id", UUID.randomUUID().toString(), "timestamp", now, "type", "score-create", "body", scoreBody)
+                )
+        );
+
+        try {
+            restClient.post()
+                    .uri("/api/public/ingestion")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(bodyOr(batch))
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (Exception ex) {
+            log.warn("[LangfuseEvalReporter] Failed to ship eval '{}' (traceId={}): {}", evalName, traceId, ex.getMessage());
+        }
+    }
+
+    private static Map<String, Object> bodyOr(Map<String, Object> batch) {
+        return batch;
+    }
+    
 }

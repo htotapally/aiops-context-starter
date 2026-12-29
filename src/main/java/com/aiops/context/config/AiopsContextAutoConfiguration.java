@@ -1,6 +1,7 @@
 package com.aiops.context.config;
 
 import com.aiops.context.blackboard.agent.BlackboardAgent;
+import com.aiops.context.blackboard.agent.EvalFanoutBlackboardAgent;
 import com.aiops.context.blackboard.bus.BlackboardWorkerLoop;
 import com.aiops.context.blackboard.bus.RedisStreamBlackboardBus;
 import com.aiops.context.blackboard.repository.BlackboardRepository;
@@ -8,6 +9,10 @@ import com.aiops.context.blackboard.repository.RedisBlackboardRepository;
 import com.aiops.context.blackboard.store.BlackboardStateStore;
 import com.aiops.context.evals.LangfuseEvalReporter;
 import com.aiops.context.evals.SemanticAssertionEvaluator;
+import com.aiops.context.extraction.CompositeEntityExtractor;
+import com.aiops.context.extraction.EntityExtractionBlackboardAgent;
+import com.aiops.context.extraction.EntityExtractor;
+import com.aiops.context.hitl.HitlPolicyFlyweightFactory;
 import com.aiops.context.memory.LongTermMemoryStore;
 import com.aiops.context.memory.Mem0MemoryService;
 import com.aiops.context.memory.NoOpMemoryStore;
@@ -148,4 +153,48 @@ public class AiopsContextAutoConfiguration {
     public LangfuseEvalReporter langfuseEvalReporter(AiopsContextProperties properties) {
         return new LangfuseEvalReporter(properties.getLangfuse());
     }
+    
+    @Bean
+    @ConditionalOnMissingBean
+    public HitlPolicyFlyweightFactory hitlPolicyFlyweightFactory() {
+        return new HitlPolicyFlyweightFactory();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnBean({BlackboardStateStore.class, RedisStreamBlackboardBus.class})
+    @ConditionalOnProperty(prefix = "aiops.eval", name = "blackboard-fanout-enabled", havingValue = "true", matchIfMissing = true)
+    public EvalFanoutBlackboardAgent evalFanoutBlackboardAgent(
+            BlackboardStateStore stateStore,
+            RedisStreamBlackboardBus streamBus,
+            HitlPolicyFlyweightFactory hitlFactory
+    ) {
+        String ragasUrl = System.getenv().getOrDefault("RAGAS_AGENT_URL", "http://localhost:8101");
+        String deepEvalUrl = System.getenv().getOrDefault("DEEPEVAL_AGENT_URL", "http://localhost:8102");
+        return new EvalFanoutBlackboardAgent(stateStore, streamBus, hitlFactory, ragasUrl, deepEvalUrl);
+    }
+    
+    @Bean
+    @ConditionalOnBean(EntityExtractor.class)
+    public <T> EntityExtractionBlackboardAgent<T> entityExtractionBlackboardAgent(
+            List<EntityExtractor<T>> extractors,
+            BlackboardStateStore stateStore,
+            RedisStreamBlackboardBus streamBus,
+            HitlPolicyFlyweightFactory hitlFactory,
+            ObjectProvider<Mem0MemoryService> memoryServiceProvider
+    ) {
+        CompositeEntityExtractor<T> composite = new CompositeEntityExtractor<>(
+                extractors,
+                CompositeEntityExtractor.Mode.PARALLEL_QUORUM,
+                0.88
+        );
+        return new EntityExtractionBlackboardAgent<>(
+                composite,
+                stateStore,
+                streamBus,
+                hitlFactory,
+                memoryServiceProvider.getIfAvailable()
+        );
+    }
+    
 }
