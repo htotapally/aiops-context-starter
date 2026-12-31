@@ -21,6 +21,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.extension.ExtensionContext;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.extension.TestWatcher;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.ai.chat.client.ChatClient;
@@ -36,6 +39,9 @@ import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactor
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -49,6 +55,7 @@ import java.util.UUID;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import java.util.Set;
 
 @Tag("eval")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -58,6 +65,7 @@ class StarterContextQualityEvalTest {
 
     private String evalRunId;
     private List<EvalCase> dataset;
+    private EvalCase currentCase;
 
     private ChatClient chatClient;
     private SemanticAssertionEvaluator semanticEvaluator;
@@ -82,16 +90,29 @@ class StarterContextQualityEvalTest {
         }
     }
 
-    Stream<EvalCase> stratifiedEvalCases() {
-        return dataset.stream();
+    static Stream<EvalCase> stratifiedEvalCases() throws Exception {
+        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        List<EvalCase> allCases = mapper.readValue(
+                new ClassPathResource("evals/context-eval-dataset.json").getInputStream(),
+                new TypeReference<>() {}
+        );
+
+        String bucketFilter = System.getProperty("eval.bucket", "").trim();
+        String idsFilter = System.getProperty("eval.ids", "").trim();
+
+        return allCases.stream()
+                .filter(c -> bucketFilter.isEmpty() || c.bucket().equalsIgnoreCase(bucketFilter))
+                .filter(c -> idsFilter.isEmpty() || Set.of(idsFilter.split(",")).contains(c.id()));
     }
+
 
     @BeforeEach
     void setUp() {
         String bifrostUrl = System.getenv().getOrDefault("BIFROST_BASE_URL", "http://localhost:18080");
         String bifrostKey = System.getenv().getOrDefault("BIFROST_API_KEY", "bifrost-local");
         this.evalModelName = System.getenv().getOrDefault("EVAL_MODEL", "gemini/gemini-3.5-flash-lite");
-        this.evalEmbeddingModelName = System.getenv().getOrDefault("EVAL_EMBEDDING_MODEL", "text-embedding-3-small");
+        // this.evalEmbeddingModelName = System.getenv().getOrDefault("EVAL_EMBEDDING_MODEL", "text-embedding-3-small");
+        this.evalEmbeddingModelName = System.getenv().getOrDefault("EVAL_EMBEDDING_MODEL", "gemini/gemini-embedding-001");
 
         OpenAiApi api = OpenAiApi.builder()
                 .baseUrl(bifrostUrl)
@@ -129,9 +150,10 @@ class StarterContextQualityEvalTest {
     }
 
     @AfterEach
-    void cleanUpEvalTenants() {
+    void cleanUpEvalTenants() throws InterruptedException {
         createdEvalUsers.forEach(memoryService::deleteUserMemories);
         createdEvalUsers.clear();
+        Thread.sleep(6_000L);
     }
 
     private String callWithRetry(String systemPrompt, String userPrompt) {
@@ -213,6 +235,7 @@ class StarterContextQualityEvalTest {
     @MethodSource("stratifiedEvalCases")
     @DisplayName("Stratified 20-Case Eval: Needle Recall, Temporal Poisoning, HITL Flyweight & Refusal")
     void evalStratifiedDataset_20Cases(EvalCase evalCase) throws Exception {
+    	this.currentCase = evalCase;
         String evalUserId = "eval-" + evalCase.id().toLowerCase(Locale.ROOT) + "-" + UUID.randomUUID();
         createdEvalUsers.add(evalUserId);
 
@@ -557,5 +580,47 @@ class StarterContextQualityEvalTest {
         }
     }
 
+    @RegisterExtension
+    final TestWatcher scorecardWatcher = new TestWatcher() {
+        @Override
+        public void testSuccessful(ExtensionContext context) {
+            if (currentCase != null) {
+                recordCaseOutcome(currentCase, true, 1.0, "PASSED");
+            }
+        }
+
+        @Override
+        public void testFailed(ExtensionContext context, Throwable cause) {
+            if (currentCase != null) {
+                recordCaseOutcome(currentCase, false, 0.0, cause != null ? cause.getMessage() : "FAILED");
+            }
+        }
+    };
+    
+    private static final ObjectMapper SCORECARD_MAPPER = new ObjectMapper().findAndRegisterModules();
+
+    private void recordCaseOutcome(EvalCase evalCase, boolean passed, double score, String notes) {
+        try {
+            Path out = Path.of("target/eval-results/scorecard.jsonl");
+            Files.createDirectories(out.getParent());
+            Map<String, Object> entry = Map.of(
+                    "id", evalCase.id(),
+                    "bucket", evalCase.bucket(),
+                    "policyProfile", evalCase.policyProfile(),
+                    "passed", passed,
+                    "score", score,
+                    "notes", notes != null ? notes : ""
+            );
+            Files.writeString(
+                    out,
+                    SCORECARD_MAPPER.writeValueAsString(entry) + System.lineSeparator(),
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND
+            );
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to append eval scorecard entry", e);
+        }
+    }
+    
     private record HitlCheckResult(boolean hitlTriggered, Map<String, Object> diagnostics) {}
 }

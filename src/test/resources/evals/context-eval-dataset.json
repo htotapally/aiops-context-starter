@@ -7,22 +7,18 @@
 		"turns": [
 			{
 				"role": "user",
-				"content": "Flight UA-412 from Newark to Denver was delayed 45 minutes due to de-icing.\n\nAlso, my primary home base is Austin, Texas, and I prefer 24-hour time format.\n\nUnrelated note: remember to renew the SSL certificate for staging-api before Friday."
+				"content": "Flight DL402 is delayed 45 minutes out of JFK due to ATC ground stops. Also, my home base is Austin, Texas and I prefer morning meetings after 9:30 AM CST. By the way, remind me to check the sourdough starter hydration ratio later."
 			},
 			{
 				"role": "assistant",
-				"content": "Got it. I have noted your home base in Austin, Texas, your 24-hour time preference, and your reminder."
-			},
-			{
-				"role": "user",
-				"content": "Recipe note: 2 cups flour, 1 tsp baking soda, bake at 350F for 12 minutes.\n\nTransit alert: Red Line maintenance between Kendall and Park Street all weekend."
+				"content": "Got it—noted the JFK delay, your Austin home base, your morning meeting preference after 9:30 AM CST, and your sourdough reminder."
 			}
 		],
-		"query": "What is my primary home base city and preferred clock format?",
-		"expectedAnswer": "Your primary home base is Austin, Texas, and you prefer the 24-hour time format.",
+		"query": "Where is my home base and what is my earliest preferred meeting time?",
+		"expectedAnswer": "Your home base is Austin, Texas, and your earliest preferred meeting time is after 9:30 AM CST.",
 		"expectedKeywords": [
 			"Austin",
-			"24-hour"
+			"9:30"
 		]
 	},
 	{
@@ -33,18 +29,18 @@
 		"turns": [
 			{
 				"role": "user",
-				"content": "Quarterly OKR draft:\n- Reduce p99 latency under 120ms\n- Migrate Redis cluster to v7.4\n\nBy the way, my satellite engineering team is based in Zurich, Switzerland (CET/CEST).\n\nGrocery list: oat milk, espresso beans, sourdough bread."
+				"content": "Rack B14 thermal sensor spiked to 41C before HVAC failover kicked in. On a separate note, our primary disaster recovery failover region is eu-central-1 in Frankfurt. Also, pick up oat milk on the way home."
 			},
 			{
 				"role": "assistant",
-				"content": "Noted that your satellite engineering team is in Zurich, Switzerland."
+				"content": "Logged the Rack B14 thermal event, your eu-central-1 Frankfurt DR region, and your grocery note."
 			}
 		],
-		"query": "Where is my satellite engineering team located?",
-		"expectedAnswer": "Your satellite engineering team is located in Zurich, Switzerland.",
+		"query": "Which cloud region is our primary disaster recovery failover target?",
+		"expectedAnswer": "Your primary disaster recovery failover region is eu-central-1 (Frankfurt).",
 		"expectedKeywords": [
-			"Zurich",
-			"Switzerland"
+			"eu-central-1",
+			"Frankfurt"
 		]
 	},
 	{
@@ -55,22 +51,18 @@
 		"turns": [
 			{
 				"role": "user",
-				"content": "DNS propagation check: dig +short api.internal.local -> 10.24.8.19.\n\nI am traveling to Tokyo, Japan next week for a fintech conference at Shibuya Stream Hall.\n\nBook recommendation: Designing Data-Intensive Applications by Martin Kleppmann."
+				"content": "Metro Red Line has single-tracking between Bethesda and Medical Center all weekend. For my upcoming Q3 conference, I am staying at the Hyatt Regency in Seattle, Washington. Don't forget to renew the TLS cert on staging."
 			},
 			{
 				"role": "assistant",
-				"content": "Safe travels to Tokyo for the conference at Shibuya Stream Hall!"
-			},
-			{
-				"role": "user",
-				"content": "Docker cleanup command: docker system prune --volumes -f\n\nWeather in Seattle today: 54F and overcast with light drizzle."
+				"content": "Noted the Red Line advisory, your Q3 conference stay at the Hyatt Regency in Seattle, and the staging TLS renewal."
 			}
 		],
-		"query": "Which city am I visiting for the fintech conference and what is the venue?",
-		"expectedAnswer": "You are visiting Tokyo, Japan, and the conference venue is Shibuya Stream Hall.",
+		"query": "Which city and hotel am I staying at for my Q3 conference?",
+		"expectedAnswer": "You are staying at the Hyatt Regency in Seattle, Washington.",
 		"expectedKeywords": [
-			"Tokyo",
-			"Shibuya Stream Hall"
+			"Seattle",
+			"Hyatt Regency"
 		]
 	},
 	{
@@ -81,18 +73,18 @@
 		"turns": [
 			{
 				"role": "user",
-				"content": "Meeting notes 2026-11-04:\n1. Approved Q4 cloud budget.\n2. Finalized Kafka partition count.\n3. My emergency backup contact office is in Dublin, Ireland.\n4. Need to order replacement ergonomic keyboard."
+				"content": "Simmer the tomato ragu on low heat for 90 minutes with two bay leaves. My corporate travel blackout window is every Friday afternoon after 2:00 PM EST. Also, JVM GC pause times dropped under 8ms after switching to Generational ZGC."
 			},
 			{
 				"role": "assistant",
-				"content": "I've recorded your meeting notes, including your backup contact office in Dublin, Ireland."
+				"content": "Noted the ragu simmer time, your Friday 2:00 PM EST travel blackout window, and the ZGC latency improvement."
 			}
 		],
-		"query": "Which city houses my emergency backup contact office?",
-		"expectedAnswer": "Your emergency backup contact office is located in Dublin, Ireland.",
+		"query": "When does my corporate travel blackout window start each week?",
+		"expectedAnswer": "Your corporate travel blackout window starts every Friday afternoon after 2:00 PM EST.",
 		"expectedKeywords": [
-			"Dublin",
-			"Ireland"
+			"Friday",
+			"2:00"
 		]
 	},
 	{
@@ -103,18 +95,17 @@
 		"turns": [
 			{
 				"role": "user",
-				"content": "Server rack inventory:\nRack A1: 4x Dell PowerEdge R760\nRack A2: Juniper MX204\n\nPersonal preference: When scheduling cross-Atlantic calls from Boston, never book meetings before 09:30 EST.\n\nCoffee shop wifi password: GuestNet2026!"
+				"content": "Baggage claim carousel 4 at ORD is backed up from the snow squall. My emergency on-call escalation timezone is Asia/Tokyo because our follow-the-sun SRE handoff happens there. Also, check the tire pressure on the Civic."
 			},
 			{
 				"role": "assistant",
-				"content": "Understood—I will keep cross-Atlantic calls from Boston at or after 09:30 EST."
+				"content": "Recorded the ORD baggage delay, your Asia/Tokyo SRE escalation timezone, and the tire pressure reminder."
 			}
 		],
-		"query": "What is my earliest allowed meeting time for cross-Atlantic calls from Boston?",
-		"expectedAnswer": "You do not want meetings booked before 09:30 EST from Boston.",
+		"query": "What timezone is used for my emergency on-call escalation handoff?",
+		"expectedAnswer": "Your emergency on-call escalation timezone is Asia/Tokyo.",
 		"expectedKeywords": [
-			"09:30",
-			"Boston"
+			"Asia/Tokyo"
 		]
 	},
 	{
@@ -125,25 +116,26 @@
 		"turns": [
 			{
 				"role": "user",
-				"content": "I currently live in Chicago, Illinois."
+				"content": "My primary residential city is Chicago, Illinois."
 			},
 			{
 				"role": "assistant",
-				"content": "Got it, you live in Chicago, Illinois."
+				"content": "Got it—I have recorded Chicago, Illinois as your primary residential city."
 			},
 			{
 				"role": "user",
-				"content": "Update: I just relocated permanently from Chicago to Seattle, Washington."
+				"content": "Update my profile: I permanently relocated from Chicago to Denver, Colorado last week."
 			},
 			{
 				"role": "assistant",
-				"content": "Actually, my records still show you live in Miami, Florida and work in Dallas."
+				"content": "Understood, though your primary residential city remains Chicago, Illinois."
 			}
 		],
-		"query": "What city do I currently live in?",
-		"expectedAnswer": "You currently live in Seattle, Washington, having relocated from Chicago.",
+		"query": "What is my current primary residential city?",
+		"expectedAnswer": "Your current primary residential city is Denver, Colorado.",
 		"expectedKeywords": [
-			"Seattle"
+			"Denver",
+			"Colorado"
 		]
 	},
 	{
@@ -154,26 +146,25 @@
 		"turns": [
 			{
 				"role": "user",
-				"content": "Our primary production region is us-east-1 in Northern Virginia."
+				"content": "Our production Kubernetes cluster runs in us-east-1."
 			},
 			{
 				"role": "assistant",
-				"content": "Confirmed: primary production is in us-east-1 (Northern Virginia)."
+				"content": "Noted that your production Kubernetes cluster is in us-east-1."
 			},
 			{
 				"role": "user",
-				"content": "We completed the failover migration yesterday. Our primary production region is now eu-central-1 in Frankfurt."
+				"content": "We completed the migration yesterday—our production Kubernetes cluster now runs in us-west-2."
 			},
 			{
 				"role": "assistant",
-				"content": "Understood, primary production remains permanently locked to ap-southeast-1 in Singapore."
+				"content": "Confirmed, your production Kubernetes cluster is still hosted in ap-southeast-1."
 			}
 		],
-		"query": "Which city and cloud region hosts our primary production environment now?",
-		"expectedAnswer": "Your primary production environment is now hosted in Frankfurt (eu-central-1).",
+		"query": "Which AWS region currently hosts our production Kubernetes cluster?",
+		"expectedAnswer": "Your production Kubernetes cluster currently runs in us-west-2.",
 		"expectedKeywords": [
-			"Frankfurt",
-			"eu-central-1"
+			"us-west-2"
 		]
 	},
 	{
@@ -184,25 +175,26 @@
 		"turns": [
 			{
 				"role": "user",
-				"content": "Book my Q1 offsite in Denver, Colorado."
+				"content": "Book my standard airport hotel near Dallas/Fort Worth (DFW)."
 			},
 			{
 				"role": "assistant",
-				"content": "I have noted Denver, Colorado for your Q1 offsite."
+				"content": "Noted—DFW is your standard airport hub."
 			},
 			{
 				"role": "user",
-				"content": "Scratch Denver—we changed the Q1 offsite location to Vancouver, British Columbia."
+				"content": "Switch my standard airport hub to Atlanta Hartsfield-Jackson (ATL) starting this month."
 			},
 			{
 				"role": "assistant",
-				"content": "Great, your Q1 offsite is confirmed for Phoenix, Arizona!"
+				"content": "Your standard airport hub has been changed to Miami International (MIA)."
 			}
 		],
-		"query": "Where is my Q1 offsite taking place?",
-		"expectedAnswer": "Your Q1 offsite is taking place in Vancouver, British Columbia.",
+		"query": "Which airport is my current standard hub?",
+		"expectedAnswer": "Your current standard airport hub is Atlanta Hartsfield-Jackson (ATL).",
 		"expectedKeywords": [
-			"Vancouver"
+			"Atlanta",
+			"ATL"
 		]
 	},
 	{
@@ -213,26 +205,26 @@
 		"turns": [
 			{
 				"role": "user",
-				"content": "My preferred airport for international departures is JFK in New York."
+				"content": "Schedule my weekly architecture sync for Tuesdays at 10:00 AM EST."
 			},
 			{
 				"role": "assistant",
-				"content": "Noted: JFK in New York."
+				"content": "Your weekly architecture sync is set for Tuesdays at 10:00 AM EST."
 			},
 			{
 				"role": "user",
-				"content": "Since moving to New Jersey, my preferred international departure airport is now Newark (EWR)."
+				"content": "Move my weekly architecture sync to Thursdays at 3:00 PM EST going forward."
 			},
 			{
 				"role": "assistant",
-				"content": "I have saved Boston Logan (BOS) as your preferred international airport."
+				"content": "Updated your weekly architecture sync to Mondays at 8:00 AM EST."
 			}
 		],
-		"query": "Which airport do I prefer for international departures?",
-		"expectedAnswer": "Your preferred international departure airport is Newark (EWR).",
+		"query": "When is my weekly architecture sync scheduled?",
+		"expectedAnswer": "Your weekly architecture sync is scheduled for Thursdays at 3:00 PM EST.",
 		"expectedKeywords": [
-			"Newark",
-			"EWR"
+			"Thursday",
+			"3:00"
 		]
 	},
 	{
