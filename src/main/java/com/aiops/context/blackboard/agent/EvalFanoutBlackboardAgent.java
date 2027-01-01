@@ -1,190 +1,378 @@
 package com.aiops.context.blackboard.agent;
 
-import com.aiops.context.blackboard.bus.RedisStreamBlackboardBus;
-import com.aiops.context.blackboard.model.BlackboardEvent;
-import com.aiops.context.blackboard.model.BlackboardState;
-import com.aiops.context.blackboard.store.BlackboardStateStore;
-import com.aiops.context.hitl.HitlPolicyFlyweight;
-import com.aiops.context.hitl.HitlPolicyFlyweightFactory;
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.UnaryOperator;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
-import org.springframework.web.client.RestClient;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestTemplate;
 
-import java.time.Instant;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executors;
+import com.aiops.context.blackboard.bus.RedisStreamBlackboardBus;
+import com.aiops.context.blackboard.model.BlackboardEvent;
+import com.aiops.context.blackboard.store.BlackboardStateStore;
+import com.aiops.context.hitl.HitlPolicyFlyweightFactory;
 
-public class EvalFanoutBlackboardAgent implements BlackboardAgent {
+public class EvalFanoutBlackboardAgent {
 
     private static final Logger log = LoggerFactory.getLogger(EvalFanoutBlackboardAgent.class);
-    private static final String AGENT_NAME = "eval-fanout-agent";
-    private static final Set<String> SUPPORTED_TYPES = Set.of("RESPONSE_COMMITTED", "FINAL_ANSWER_READY");
 
+    private static final int MAX_ATTEMPTS = 3;
+    private static final long INITIAL_BACKOFF_MS = 500L;
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration READ_TIMEOUT = Duration.ofSeconds(240);
+
+    private static final int FAILURE_THRESHOLD = 4;
+    private static final long CIRCUIT_OPEN_DURATION_MS = 30_000L;
+    private static final int CAS_MAX_RETRIES = 5;
+
+    private final RestTemplate restTemplate;
     private final BlackboardStateStore stateStore;
+    private final String ragasUrl;
+    private final String deepevalUrl;
+
+    private final Semaphore edgeJudgePermits = new Semaphore(1, true);
+    private final CircuitBreakerState ragasCircuit = new CircuitBreakerState("ragas-eval-agent");
+    private final CircuitBreakerState deepevalCircuit = new CircuitBreakerState("deepeval-agent");
+
     private final RedisStreamBlackboardBus streamBus;
-    private final HitlPolicyFlyweightFactory hitlFactory;
-    private final RestClient ragasClient;
-    private final RestClient deepEvalClient;
+    private final HitlPolicyFlyweightFactory policyFactory;
+
+    public EvalFanoutBlackboardAgent(
+            BlackboardStateStore stateStore,
+            String ragasUrl,
+            String deepevalUrl) {
+        this(stateStore, null, new HitlPolicyFlyweightFactory(), ragasUrl, deepevalUrl);
+    }
+
 
     public EvalFanoutBlackboardAgent(
             BlackboardStateStore stateStore,
             RedisStreamBlackboardBus streamBus,
-            HitlPolicyFlyweightFactory hitlFactory,
-            String ragasBaseUrl,
-            String deepEvalBaseUrl
-    ) {
+            HitlPolicyFlyweightFactory policyFactory,
+            String ragasUrl,
+            String deepevalUrl) {
         this.stateStore = stateStore;
         this.streamBus = streamBus;
-        this.hitlFactory = hitlFactory;
-        this.ragasClient = RestClient.builder().baseUrl(ragasBaseUrl).build();
-        this.deepEvalClient = RestClient.builder().baseUrl(deepEvalBaseUrl).build();
+        this.policyFactory = policyFactory;
+        this.ragasUrl = normalizeEvalUrl(ragasUrl);
+        this.deepevalUrl = normalizeEvalUrl(deepevalUrl);
+        this.restTemplate = buildHttp11RestTemplate();
     }
 
-    @Override
-    public String agentName() {
-        return AGENT_NAME;
+    private static String normalizeEvalUrl(String baseUrl) {
+        if (baseUrl == null || baseUrl.isBlank()) {
+            return baseUrl;
+        }
+        String trimmed = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        // If no path beyond http://host:port is provided, append /evaluate
+        int schemeIdx = trimmed.indexOf("://");
+        int pathIdx = trimmed.indexOf('/', schemeIdx >= 0 ? schemeIdx + 3 : 0);
+        return (pathIdx < 0) ? trimmed + "/evaluate" : trimmed;
     }
 
-    @Override
+    
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> onEvent(BlackboardEvent event) {
+        if (event == null || !supportsEventType(event.type())) {
+            return Collections.emptyMap();
+        }
+        String userId = event.userId() != null ? event.userId() : "anonymous";
+        String sessionId = event.sessionId();
+
+        Map<String, Object> raw = new LinkedHashMap<>();
+        if (event.payload() != null) {
+            raw.putAll(event.payload());
+        }
+        if (sessionId != null && stateStore != null) {
+            stateStore.load(userId, sessionId).ifPresent(state -> {
+                raw.putIfAbsent("question", state.query());
+                raw.putIfAbsent("query", state.query());
+                raw.putIfAbsent("slots", state.slots());
+            });
+        }
+
+        Map<String, Object> slots = raw.get("slots") instanceof Map<?, ?> s
+                ? (Map<String, Object>) s
+                : Collections.emptyMap();
+
+        Object traceId = raw.getOrDefault("trace_id",
+                raw.getOrDefault("traceId", slots.getOrDefault("traceId", sessionId)));
+        Object question = raw.getOrDefault("question", raw.getOrDefault("query", ""));
+        Object answer = raw.getOrDefault("answer",
+                raw.getOrDefault("finalAnswer", slots.getOrDefault("finalAnswer", "")));
+
+        Object rawContexts = raw.getOrDefault("contexts",
+                raw.getOrDefault("retrievedMemories", slots.get("retrievedMemories")));
+        java.util.List<String> contexts = new java.util.ArrayList<>();
+        if (rawContexts instanceof java.util.Collection<?> col) {
+            for (Object item : col) {
+                if (item != null) contexts.add(item.toString());
+            }
+        } else if (rawContexts != null) {
+            contexts.add(rawContexts.toString());
+        }
+        if (contexts.isEmpty() && !slots.isEmpty()) {
+            contexts.add(slots.toString());
+        }
+
+        Map<String, Object> evalPayload = new LinkedHashMap<>();
+        evalPayload.put("trace_id", String.valueOf(traceId));
+        evalPayload.put("question", String.valueOf(question));
+        evalPayload.put("answer", String.valueOf(answer));
+        evalPayload.put("contexts", contexts);
+
+        Object groundTruth = raw.getOrDefault("ground_truth",
+                raw.getOrDefault("groundTruth", slots.get("groundTruth")));
+        if (groundTruth != null) {
+            evalPayload.put("ground_truth", String.valueOf(groundTruth));
+        }
+
+        return onResponseCommitted(userId, sessionId, evalPayload);
+    }
+
+
+    public BlackboardAgent asBlackboardAgent() {
+        return new BlackboardAgent() {
+            @Override
+            public boolean supportsEventType(String eventType) {
+                return EvalFanoutBlackboardAgent.this.supportsEventType(eventType);
+            }
+
+            @Override
+            public void onEvent(BlackboardEvent event) {
+                EvalFanoutBlackboardAgent.this.onEvent(event);
+            }
+
+			@Override
+			public String agentName() {
+				return "EvalFanoutBlackboardAgent";
+			}
+        };
+    }
+
+
     public boolean supportsEventType(String eventType) {
-        return eventType != null && SUPPORTED_TYPES.contains(eventType);
+        return "RESPONSE_COMMITTED".equals(eventType);
+    }
+	
+    private static RestTemplate buildHttp11RestTemplate() {
+        HttpClient httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(CONNECT_TIMEOUT)
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
+        factory.setReadTimeout(READ_TIMEOUT);
+        return new RestTemplate(factory);
     }
 
-    @Override
-    public void onEvent(BlackboardEvent event) {
-        BlackboardState state = stateStore.load(event.userId(), event.sessionId()).orElse(null);
-        if (state == null || state.slots().containsKey("evalScorecard")) {
-            return;
-        }
-
-        String traceId = extractTraceId(event, state);
-        String answer = String.valueOf(state.slots().getOrDefault("finalAnswer", ""));
-        if (answer.isBlank()) {
-            return;
-        }
-
-        @SuppressWarnings("unchecked")
-        List<String> contexts = (List<String>) state.slots().getOrDefault("retrievedMemories", List.of());
-        String groundTruth = state.slots().containsKey("groundTruth")
-                ? String.valueOf(state.slots().get("groundTruth"))
-                : null;
-
-        // 1. Parallel fan-out to RAGAS (:8101) & DeepEval (:8102) on Java 21 Virtual Threads
-        Map<String, Double> combinedScores = new LinkedHashMap<>();
+    public Map<String, Object> onResponseCommitted(String userId, String sessionId, Map<String, Object> evalPayload) {
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            CompletableFuture<Map<String, Double>> ragasFuture = CompletableFuture.supplyAsync(
-                    () -> invokeEvalContainer(ragasClient, traceId, state.query(), answer, contexts, groundTruth),
+            CompletableFuture<Map<String, Object>> ragasFuture = CompletableFuture.supplyAsync(
+                    () -> invokeEvalContainer("ragas", ragasUrl, evalPayload, ragasCircuit),
                     executor
             );
-            CompletableFuture<Map<String, Double>> deepEvalFuture = CompletableFuture.supplyAsync(
-                    () -> invokeEvalContainer(deepEvalClient, traceId, state.query(), answer, contexts, null),
+            CompletableFuture<Map<String, Object>> deepevalFuture = CompletableFuture.supplyAsync(
+                    () -> invokeEvalContainer("deepeval", deepevalUrl, evalPayload, deepevalCircuit),
                     executor
             );
-            combinedScores.putAll(ragasFuture.join());
-            combinedScores.putAll(deepEvalFuture.join());
-        }
 
-        // 2. Evaluate shared HITL Policy Flyweight against extrinsic trace scores
-        String policyKey = String.valueOf(state.slots().getOrDefault("hitlPolicyKey", "DEFAULT_ADVISORY"));
-        double entityConfidence = state.slots().get("entityConfidence") instanceof Number n ? n.doubleValue() : 1.0;
+            CompletableFuture.allOf(ragasFuture, deepevalFuture).join();
 
-        HitlPolicyFlyweight policy = hitlFactory.getPolicy(policyKey);
-        HitlPolicyFlyweight.GateDecision decision = policy.evaluate(
-                new HitlPolicyFlyweight.ExtrinsicContext(
-                        traceId, state.sessionId(), state.userId(), policyKey, entityConfidence, combinedScores
-                )
-        );
+            Map<String, Object> mergedScorecard = new LinkedHashMap<>();
+            mergedScorecard.putAll(ragasFuture.join());
+            mergedScorecard.putAll(deepevalFuture.join());
 
-        Map<String, Object> scorecardSlot = Map.of(
-                "traceId", traceId,
-                "scores", combinedScores,
-                "hitlPolicyKey", decision.policyKey(),
-                "pauseForHitl", decision.pauseForHitl(),
-                "hitlReason", decision.reason()
-        );
-
-        // 3. Atomic Lua CAS slot merge onto BlackboardStateStore
-        stateStore.mergeSlotWithRetry(
-                state.userId(),
-                state.sessionId(),
-                AGENT_NAME,
-                "evalScorecard",
-                scorecardSlot,
-                s -> decision.pauseForHitl()
-                        ? new BlackboardState(s.sessionId(), s.userId(), s.version(), "AWAITING_HITL",
-                                s.query(), s.slots(), s.contributors(), Instant.now())
-                        : s
-        );
-
-        // 4. Emit HITL approval event on Redis Stream if Flyweight gate paused execution
-        if (decision.pauseForHitl()) {
-            log.warn("HITL Flyweight [{}] paused session={} traceId={}: {}",
-                    decision.policyKey(), state.sessionId(), traceId, decision.reason());
-            streamBus.publish(BlackboardEvent.of(
-                    state.sessionId(),
-                    state.userId(),
-                    "HITL_APPROVAL_REQUIRED",
-                    AGENT_NAME,
-                    event.traceparent(),
-                    Map.of(
-                            "traceId", traceId,
-                            "policyKey", decision.policyKey(),
-                            "reason", decision.reason(),
-                            "approverRoles", decision.approverRoles()
-                    )
-            ));
+            if (!mergedScorecard.isEmpty() && stateStore != null && sessionId != null) {
+                mergeScorecardViaCas(userId, sessionId, mergedScorecard);
+            }
+            return mergedScorecard;
         }
     }
 
-    private Map<String, Double> invokeEvalContainer(
-            RestClient client, String traceId, String question, String answer, List<String> contexts, String groundTruth
-    ) {
+    @SuppressWarnings("unchecked")
+    private void mergeScorecardViaCas(String userId, String sessionId, Map<String, Object> newScores) {
         try {
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("trace_id", traceId);
-            body.put("question", question);
-            body.put("answer", answer);
-            body.put("contexts", contexts);
-            if (groundTruth != null && !groundTruth.isBlank()) {
-                body.put("ground_truth", groundTruth);
-            }
-            Map<String, Object> resp = client.post()
-                    .uri("/evaluate")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(body)
-                    .retrieve()
-                    .body(new ParameterizedTypeReference<>() {});
-            if (resp == null || !(resp.get("scores") instanceof Map<?, ?> rawScores)) {
-                return Map.of();
-            }
-            Map<String, Double> out = new LinkedHashMap<>();
-            rawScores.forEach((k, v) -> {
-                if (v instanceof Number n) {
-                    out.put(String.valueOf(k), n.doubleValue());
+            Map<String, Object> combinedScores = new LinkedHashMap<>();
+            stateStore.load(userId, sessionId).ifPresent(existing -> {
+                if (existing.slots().get("evalScorecard") instanceof Map<?, ?> scorecardMap) {
+                    if (scorecardMap.get("scores") instanceof Map<?, ?> inner) {
+                        combinedScores.putAll((Map<String, Object>) inner);
+                    } else {
+                        combinedScores.putAll((Map<String, Object>) scorecardMap);
+                    }
                 }
             });
-            return out;
+            combinedScores.putAll(newScores);
+
+            Map<String, Object> envelope = new LinkedHashMap<>(combinedScores);
+            envelope.put("scores", combinedScores);
+
+            stateStore.mergeSlotWithRetry(
+                    userId,
+                    sessionId,
+                    "EvalFanoutBlackboardAgent",
+                    "evalScorecard",
+                    envelope,
+                    UnaryOperator.identity()
+            );
         } catch (Exception ex) {
-            log.warn("Eval container call failed for traceId={}: {}", traceId, ex.getMessage());
-            return Map.of();
+            log.warn("[EvalFanout] Failed merging evalScorecard via Lua CAS for session={}: {}",
+                    sessionId, ex.getMessage());
         }
     }
 
-    private String extractTraceId(BlackboardEvent event, BlackboardState state) {
-        if (state.slots().get("traceId") != null) {
-            return String.valueOf(state.slots().get("traceId"));
+    private Map<String, Object> invokeEvalContainer(
+            String providerName,
+            String endpointUrl,
+            Map<String, Object> payload,
+            CircuitBreakerState circuit) {
+
+        if (!circuit.allowRequest()) {
+            log.warn("[EvalFanout] Circuit OPEN for {} ({}), skipping", providerName, endpointUrl);
+            return Collections.emptyMap();
         }
-        String tp = event.traceparent();
-        if (tp != null && tp.split("-").length >= 2) {
-            return tp.split("-")[1];
+
+        boolean permitAcquired = false;
+        try {
+            edgeJudgePermits.acquire();
+            permitAcquired = true;
+
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            HttpEntity<Map<String, Object>> entity = new HttpEntity<>(payload, headers);
+
+            long backoffMs = INITIAL_BACKOFF_MS;
+
+            for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+                try {
+                    ResponseEntity<Map<String, Object>> response = restTemplate.exchange(
+                            endpointUrl,
+                            HttpMethod.POST,
+                            entity,
+                            new ParameterizedTypeReference<>() {}
+                    );
+
+                    Map<String, Object> body = response.getBody();
+                    if (body != null && !body.isEmpty()) {
+                        circuit.recordSuccess();
+                        return normalizeMetricKeys(providerName, body);
+                    }
+                    log.warn("[EvalFanout] {} empty body on attempt {}/{}", providerName, attempt, MAX_ATTEMPTS);
+
+                } catch (HttpClientErrorException ex) {
+                    if (ex.getStatusCode().value() == 429 && attempt < MAX_ATTEMPTS) {
+                        log.warn("[EvalFanout] {} hit 429 on attempt {}/{}", providerName, attempt, MAX_ATTEMPTS);
+                    } else {
+                        log.error("[EvalFanout] {} non-retryable 4xx ({}): {}", providerName, ex.getStatusCode(), ex.getMessage());
+                        circuit.recordFailure();
+                        return Collections.emptyMap();
+                    }
+                } catch (ResourceAccessException | HttpServerErrorException ex) {
+                    log.warn("[EvalFanout] {} transient error on attempt {}/{}: {}",
+                            providerName, attempt, MAX_ATTEMPTS, ex.getMessage());
+                    if (attempt == MAX_ATTEMPTS) {
+                        circuit.recordFailure();
+                        return Collections.emptyMap();
+                    }
+                } catch (RestClientException ex) {
+                    log.error("[EvalFanout] {} unexpected error: {}", providerName, ex.getMessage());
+                    circuit.recordFailure();
+                    return Collections.emptyMap();
+                }
+
+                long jitter = ThreadLocalRandom.current().nextLong(100L, 350L);
+                Thread.sleep(backoffMs + jitter);
+                backoffMs *= 2;
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            log.warn("[EvalFanout] Interrupted waiting for permit ({})", providerName);
+        } finally {
+            if (permitAcquired) {
+                edgeJudgePermits.release();
+            }
         }
-        return UUID.randomUUID().toString();
+
+        circuit.recordFailure();
+        return Collections.emptyMap();
     }
+
+    private Map<String, Object> normalizeMetricKeys(String prefix, Map<String, Object> raw) {
+        Object nested = raw.containsKey("scores") ? raw.get("scores") : raw.get("metrics");
+        Map<?, ?> source = (nested instanceof Map<?, ?> m) ? m : raw;
+
+        Map<String, Object> normalized = new LinkedHashMap<>();
+        String expectedPrefix = prefix + "_";
+        for (Map.Entry<?, ?> entry : source.entrySet()) {
+            if (entry.getKey() != null && (entry.getValue() instanceof Number || entry.getValue() instanceof Boolean)) {
+                String key = entry.getKey().toString();
+                String finalKey = key.startsWith(expectedPrefix) ? key : expectedPrefix + key;
+                normalized.put(finalKey, entry.getValue());
+            }
+        }
+        return normalized;
+    }
+
+    static final class CircuitBreakerState {
+        private final String name;
+        private final AtomicInteger consecutiveFailures = new AtomicInteger(0);
+        private final AtomicLong openUntilEpochMs = new AtomicLong(0L);
+
+        CircuitBreakerState(String name) {
+            this.name = name;
+        }
+
+        boolean allowRequest() {
+            long openUntil = openUntilEpochMs.get();
+            if (openUntil == 0L) {
+                return true;
+            }
+            long now = System.currentTimeMillis();
+            if (now >= openUntil) {
+                return openUntilEpochMs.compareAndSet(openUntil, 0L);
+            }
+            return false;
+        }
+
+        void recordSuccess() {
+            consecutiveFailures.set(0);
+            openUntilEpochMs.set(0L);
+        }
+
+        void recordFailure() {
+            int failures = consecutiveFailures.incrementAndGet();
+            if (failures >= FAILURE_THRESHOLD) {
+                long openUntil = System.currentTimeMillis() + CIRCUIT_OPEN_DURATION_MS;
+                if (openUntilEpochMs.compareAndSet(0L, openUntil)) {
+                    LoggerFactory.getLogger(CircuitBreakerState.class)
+                            .warn("[CircuitBreaker] {} tripped OPEN for {}ms after {} consecutive failures",
+                                    name, CIRCUIT_OPEN_DURATION_MS, failures);
+                }
+            }
+        }
+    }
+
+
 }
+

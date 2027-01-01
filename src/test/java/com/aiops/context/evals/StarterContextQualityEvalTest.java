@@ -420,7 +420,7 @@ class StarterContextQualityEvalTest {
                     List.of("geo-resolver"), Instant.now()
             ));
 
-            workerLoop = new BlackboardWorkerLoop(streamBus, List.of(evalAgent), true);
+            workerLoop = new BlackboardWorkerLoop(streamBus, List.of(evalAgent.asBlackboardAgent()), true);
             workerLoop.start();
 
             streamBus.publish(BlackboardEvent.of(
@@ -526,7 +526,7 @@ class StarterContextQualityEvalTest {
                     List.of("geo-resolver"), Instant.now()
             ));
 
-            workerLoop = new BlackboardWorkerLoop(streamBus, List.of(evalAgent), true);
+            workerLoop = new BlackboardWorkerLoop(streamBus, List.of(evalAgent.asBlackboardAgent()), true);
             workerLoop.start();
 
             streamBus.publish(BlackboardEvent.of(

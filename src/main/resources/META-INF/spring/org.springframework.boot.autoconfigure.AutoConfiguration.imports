@@ -1,1 +1,2 @@
 com.aiops.context.config.AiopsContextAutoConfiguration
+com.aiops.context.resolution.ResolutionAutoConfiguration

@@ -107,7 +107,8 @@ public class Mem0MemoryService implements LongTermMemoryStore {
 
         Map<String, Object> body = Map.of(
                 "user_id", userId,
-                "messages", messages
+                "messages", messages,
+                "infer", false
         );
 
         RuntimeException lastEx = null;
