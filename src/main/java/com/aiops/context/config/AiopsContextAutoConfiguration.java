@@ -13,12 +13,17 @@ import com.aiops.context.extraction.CompositeEntityExtractor;
 import com.aiops.context.extraction.EntityExtractionBlackboardAgent;
 import com.aiops.context.extraction.EntityExtractor;
 import com.aiops.context.hitl.HitlPolicyFlyweightFactory;
+import com.aiops.context.memory.ChannelChatController;
+import com.aiops.context.memory.GraphitiMemoryService;
 import com.aiops.context.memory.LongTermMemoryStore;
 import com.aiops.context.memory.Mem0MemoryService;
 import com.aiops.context.memory.NoOpMemoryStore;
+import com.aiops.context.memory.SalienceNoiseFilter;
+import com.aiops.context.memory.TriModalInspectorService;
 import com.aiops.context.observability.LangfuseObservationHandler;
 import com.aiops.context.observability.LangfuseObservationPredicate;
 import com.aiops.context.observability.LangfuseSpanObservationFilter;
+import com.aiops.context.resolution.solr.SolrEntityIndexClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.micrometer.observation.aop.ObservedAspect;
@@ -26,11 +31,13 @@ import io.opentelemetry.api.trace.Span;
 import org.springframework.ai.chat.observation.ChatModelObservationContext;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -195,6 +202,42 @@ public class AiopsContextAutoConfiguration {
                 hitlFactory,
                 memoryServiceProvider.getIfAvailable()
         );
+    }
+    
+    @Bean
+    @ConditionalOnMissingBean
+    public SalienceNoiseFilter salienceNoiseFilter() {
+        return new SalienceNoiseFilter();
+    }    
+    
+    @Bean
+    @ConditionalOnMissingBean
+    public TriModalInspectorService triModalInspectorService(
+            SalienceNoiseFilter salienceNoiseFilter,
+            ObjectProvider<SolrEntityIndexClient> solrClientProvider,
+            LongTermMemoryStore vectorStore,
+            ObjectProvider<GraphitiMemoryService> graphitiProvider,
+            @Value("${SOLR_BASE_URL:http://localhost:8983}") String solrBaseUrl,
+            @Value("${SOLR_CORE_NAME:entity_resolution}") String solrCoreName,
+            @Value("${GRAPHITI_BASE_URL:http://localhost:8005}") String graphitiBaseUrl
+    ) {
+        return new TriModalInspectorService(
+                salienceNoiseFilter,
+                solrClientProvider,
+                vectorStore,
+                graphitiProvider,
+                solrBaseUrl,
+                solrCoreName,
+                graphitiBaseUrl
+        );
+    }
+   
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    @ConditionalOnProperty(prefix = "aiops.channels", name = "enabled", havingValue = "true", matchIfMissing = true)
+    public ChannelChatController channelChatController(TriModalInspectorService triModalInspectorService) {
+        return new ChannelChatController(triModalInspectorService);
     }
     
 }

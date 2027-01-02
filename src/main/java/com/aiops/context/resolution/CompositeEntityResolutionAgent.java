@@ -9,10 +9,12 @@ import com.aiops.context.extraction.EntityExtractor;
 import com.aiops.context.extraction.ExtractionResult;
 import com.aiops.context.hitl.HitlPolicyFlyweight;
 import com.aiops.context.hitl.HitlPolicyFlyweightFactory;
+import com.aiops.context.memory.LongTermMemoryStore;
 import com.aiops.context.memory.Mem0MemoryService;
 import com.aiops.context.memory.Mem0MemoryService.ScoredMemory;
 import com.aiops.context.resolution.CompositeEntity.EntityStatus;
 import com.aiops.context.resolution.DomainResolutionPlugin.ResolutionThresholds;
+import com.aiops.context.resolution.solr.SolrEntityIndexClient;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -26,7 +28,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import com.aiops.context.resolution.solr.SolrEntityIndexClient;
 
 /**
  * Reusable domain-agnostic BlackboardAgent executing:
@@ -47,7 +48,7 @@ public class CompositeEntityResolutionAgent<C> implements BlackboardAgent {
     private final BlackboardStateStore stateStore;
     private final RedisStreamBlackboardBus streamBus;
     private final HitlPolicyFlyweightFactory hitlFactory;
-    private final Mem0MemoryService memoryService;
+    private final LongTermMemoryStore longTermMemoryStore;
     private final ObjectMapper objectMapper;
     private final SolrEntityIndexClient solrIndexClient;
 
@@ -58,7 +59,7 @@ public class CompositeEntityResolutionAgent<C> implements BlackboardAgent {
             BlackboardStateStore stateStore,
             RedisStreamBlackboardBus streamBus,
             HitlPolicyFlyweightFactory hitlFactory,
-            Mem0MemoryService memoryService,
+            LongTermMemoryStore memoryService,
             ObjectMapper objectMapper
     ) {
         this(plugin, extractor, scorer, stateStore, streamBus, hitlFactory, memoryService, objectMapper, null);
@@ -71,7 +72,7 @@ public class CompositeEntityResolutionAgent<C> implements BlackboardAgent {
             BlackboardStateStore stateStore,
             RedisStreamBlackboardBus streamBus,
             HitlPolicyFlyweightFactory hitlFactory,
-            Mem0MemoryService memoryService,
+            LongTermMemoryStore memoryService,
             ObjectMapper objectMapper,
             SolrEntityIndexClient solrIndexClient
     ) {
@@ -81,7 +82,7 @@ public class CompositeEntityResolutionAgent<C> implements BlackboardAgent {
         this.stateStore = stateStore;
         this.streamBus = streamBus;
         this.hitlFactory = hitlFactory;
-        this.memoryService = memoryService;
+        this.longTermMemoryStore = memoryService;
         this.objectMapper = objectMapper;
         this.solrIndexClient = solrIndexClient;
     }
@@ -122,8 +123,8 @@ public class CompositeEntityResolutionAgent<C> implements BlackboardAgent {
                 ? String.valueOf(state.slots().get("traceId"))
                 : UUID.randomUUID().toString();
 
-        List<ScoredMemory> memories = memoryService != null
-                ? memoryService.searchMemoriesWithScores(state.userId(), state.query(), 5)
+        List<ScoredMemory> memories = longTermMemoryStore != null
+                ? longTermMemoryStore.searchMemoriesWithScores(state.userId(), state.query(), 5)
                 : List.of();
 
         // 1. Multi-tier calibrated extraction (Deterministic -> Tool/Catalog -> Structured LLM)

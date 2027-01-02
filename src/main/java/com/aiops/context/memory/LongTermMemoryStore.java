@@ -11,4 +11,11 @@ public interface LongTermMemoryStore {
     void addConversationTurn(String userId, String userPrompt, String assistantReply);
     
     default void deleteUserMemories(String userId) {}
+    
+    default List<Mem0MemoryService.ScoredMemory> searchMemoriesWithScores(String userId, String query, int limit) {
+        return searchMemories(userId, query, limit).stream()
+                .map(text -> new Mem0MemoryService.ScoredMemory(text, 1.0))
+                .toList();
+    }
+    
 }

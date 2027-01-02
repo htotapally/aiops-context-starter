@@ -6,6 +6,7 @@ import com.aiops.context.blackboard.store.BlackboardStateStore;
 import com.aiops.context.extraction.EntityExtractor;
 import com.aiops.context.hitl.HitlPolicyFlyweightFactory;
 import com.aiops.context.memory.Mem0MemoryService;
+import com.aiops.context.memory.TriModalInspectorService;
 import com.aiops.context.resolution.solr.SolrEntityIndexClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.ObjectProvider;
@@ -21,15 +22,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import com.aiops.context.memory.ChannelChatController;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 
 @AutoConfiguration
 public class ResolutionAutoConfiguration {
-
-    @Bean
-    @ConditionalOnMissingBean
-    public CandidateScorer candidateScorer() {
-        return CandidateScorer.blockingAndTemporalDefault();
-    }
 
     @Bean
     public ResolutionAgentRegistry resolutionAgentRegistry(
@@ -115,15 +112,6 @@ public class ResolutionAutoConfiguration {
     ) {
         return new SolrEntityIndexClient(baseUrl, coreName);
     }
-
-    /*
-    @Bean
-    @ConditionalOnBean(SolrEntityIndexClient.class)
-    @ConditionalOnMissingBean
-    public CandidateScorer solrHybridCandidateScorer(SolrEntityIndexClient solrClient) {
-        return new SolrHybridCandidateScorer(solrClient);
-    }
-    */
     
     @Bean
     @ConditionalOnMissingBean
@@ -148,6 +136,14 @@ public class ResolutionAutoConfiguration {
         List<BlackboardAgent> agents = new ArrayList<>(registry.agents().values());
         agents.add(summaryAgent);
         return List.copyOf(agents);
+    }
+    
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    @ConditionalOnProperty(prefix = "aiops.channels", name = "enabled", havingValue = "true", matchIfMissing = true)
+    public ChannelChatController channelChatController(TriModalInspectorService triModalInspectorService) {
+        return new ChannelChatController(triModalInspectorService);
     }
     
 }

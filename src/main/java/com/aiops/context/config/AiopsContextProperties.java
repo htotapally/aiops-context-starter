@@ -25,6 +25,28 @@ public class AiopsContextProperties {
     public Eval getEval() { return eval; }
     public void setEval(Eval eval) { this.eval = eval; }
 
+    private Channels channels = new Channels();
+
+    public Channels getChannels() {
+        return channels;
+    }
+
+    public void setChannels(Channels channels) {
+        this.channels = channels;
+    }
+
+    public static class Channels {
+        private boolean enabled = false;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+    }
+    
     public static class Mem0 {
         private boolean enabled = true;
         private String baseUrl = "http://mem0:8000";
